@@ -549,7 +549,9 @@ func (r *Resolume) ProcessInfo() *ProcessInfo {
 		}
 	}
 	exe := filepath.Base(fullpath)
-	return NewProcessInfo(exe, fullpath, "", r.Activate)
+	pi := NewProcessInfo(exe, fullpath, "", r.Activate)
+	pi.BeforeLaunch = func() error { return prepareResolumeOutput(fullpath) }
+	return pi
 }
 
 func (r *Resolume) Activate() {
