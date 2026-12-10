@@ -18,6 +18,8 @@ The main branch here is intended to be stable.  The dev branch is for active dev
 
 - <a href=doc/starting_and_using.md>Starting and using it</a>
 
+- <a href=doc/creative_presets.md>Creative visual presets and effect combinations</a>
+
 - <a href=doc/building.md>Configuring a build/development environment on Windows</a>
 
 - <a href=doc/building_macos.md>Building and running the engine on macOS</a>

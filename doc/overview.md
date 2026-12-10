@@ -142,8 +142,9 @@ system is designed around a per-user install location. The build includes the Go
 executables, embedded web UI, default data, FFGL plugin artifacts, SampleSplitter
 assets, and the bundled `ffmpeg.exe`.
 
-`doit.bat` is the local build/install/run convenience script and should be run
-from `build/windows`. `testit.bat` runs the current test suite, including the
+`doitall.bat` is the full test/build/install/start script in `build/windows`.
+`doit.bat` installs only newer build outputs or prebuilt installers and starts
+Palette when it is stopped. `testit.bat` runs the current test suite, including the
 minimal browser UI smoke test.
 Manual MIDI diagnostics such as `cmd/miditest` are kept in the tree but are not
 part of regression testing.

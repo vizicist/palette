@@ -1,5 +1,37 @@
 ## Building Palette software from the source code
 
+### Windows development shortcuts
+
+Run these from `build/windows` (or invoke the batch file by its full path):
+
+- `doitall` runs the complete test, build, package, install, and start sequence.
+- `doit` installs already rebuilt artifacts and starts Palette. It does not run
+  tests, compilers, package downloads, or installer packaging.
+- `doit -DryRun` shows pending updates without changing files or processes.
+- `doit engineonly` starts just the engine when a start is needed.
+
+The minimal workflow finds executables left by `go build .` under `cmd/palette`,
+`cmd/palette_engine`, `cmd/palette_monitor`, `cmd/palette_chat`, and
+`cmd/palette_hub`; FFGL DLL/PDB outputs under `ffgl/binaries/x64/Release`; and
+`bin`/`ffgl` outputs in the Windows build staging directory. It installs only
+newer files whose contents differ. Ready app and active-data installers in
+`release` are installed only when newer than the corresponding install receipt.
+An app package takes precedence over older standalone outputs.
+
+If updates are needed, Palette is stopped, the updates are installed, and Palette
+is started again. With no pending updates, a running Palette is left alone and a
+stopped Palette is started. The workflow honors `PALETTE`, `PALETTE_DATAROOT`,
+and `PALETTE_DATA`, with the normal per-user installation as the fallback.
+
+The minimal workflow backs up replaced standalone binaries and preserves existing
+presets and configuration when installing a data package. New defaults can be
+added; existing settings stay as they are. Backups are kept under the Palette
+data root's `backups/doit-*` folder. Use `doitall` for the full installer update
+behavior, or merge specific default-data changes when you want to update an
+existing configuration file.
+
+### Full build setup
+
 NOTE: these instructions describe how
 to recompile the Palette software from scratch.
 If instead you just want to install it using one of the

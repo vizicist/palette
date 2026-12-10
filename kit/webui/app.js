@@ -359,33 +359,38 @@ function escapeHtml(value) {
 // view switching starts a new load, and any earlier in-flight load discovers
 // its token is outdated and drops its result instead of overwriting.
 let gridLoadToken = 0;
-let patchPresetScrollTop = 0;
-let patchPresetListVisible = false;
+const listScrollPositions = new Map();
+let renderedList = null;
 
-function rememberPatchPresetPosition(grid) {
-    if (UIState.guiLevel === 2 && patchPresetListVisible) {
-        patchPresetScrollTop = grid.scrollTop;
+// Track the rendered list's identity rather than UIState, which navigation
+// changes before it requests the next list. Loading/error placeholders must
+// not overwrite the position of the last real list.
+function rememberListPosition() {
+    if (renderedList) {
+        listScrollPositions.set(renderedList.key, renderedList.element.scrollTop);
     }
-    patchPresetListVisible = false;
+    renderedList = null;
 }
 
-async function loadPresets({ preserveScroll = false } = {}) {
+function restoreListPosition(key, element) {
+    element.scrollTop = listScrollPositions.get(key) || 0;
+    renderedList = { key, element };
+}
+
+async function loadPresets() {
     const grid = document.getElementById('preset-grid');
-    rememberPatchPresetPosition(grid);
+    rememberListPosition();
     const category = UIState.currentCategory;
-    const restorePatchPosition = UIState.guiLevel === 2 && category === 'patch';
-    const scrollTop = restorePatchPosition ? patchPresetScrollTop : grid.scrollTop;
+    const savedCategory = UIState.savedCategory(category);
     const token = ++gridLoadToken;
     grid.classList.add('grid-mode');
     grid.innerHTML = '<div class="loading">Loading...</div>';
 
     try {
-        const list = await API.getSavedList(UIState.savedCategory(category));
+        const list = await API.getSavedList(savedCategory);
         if (token !== gridLoadToken) return; // a newer load owns the grid
 
         const presets = savedPresetNamesFromList(list);
-        patchPresetListVisible = category === 'patch';
-
         if (presets.length === 0) {
             grid.innerHTML = '<div class="loading">No presets found</div>';
             return;
@@ -400,13 +405,10 @@ async function loadPresets({ preserveScroll = false } = {}) {
 
         grid.querySelectorAll('.preset-btn').forEach(bindPresetButton);
         updatePresetButtons();
+        restoreListPosition(`presets:${savedCategory}`, grid);
     } catch (e) {
         if (token !== gridLoadToken) return;
         grid.innerHTML = `<div class="error">${escapeHtml(e.message)}</div>`;
-    } finally {
-        if ((preserveScroll || (restorePatchPosition && UIState.guiLevel === 2)) && token === gridLoadToken) {
-            grid.scrollTop = scrollTop;
-        }
     }
 }
 
@@ -558,7 +560,7 @@ async function deletePreset(name) {
     try {
         await API.removeSaved(UIState.savedCategory(UIState.currentCategory), name);
         forgetPresetSelection(name);
-        await loadPresets({ preserveScroll: UIState.guiLevel === 2 });
+        await loadPresets();
     } catch (err) {
         console.error('Delete failed:', err);
         showToast('Delete failed: ' + err.message);
@@ -874,7 +876,8 @@ function syncStepperTiming(status) {
 
 async function loadParams() {
     const grid = document.getElementById('preset-grid');
-    rememberPatchPresetPosition(grid);
+    rememberListPosition();
+    const category = UIState.currentCategory;
     const token = ++gridLoadToken;
     grid.classList.remove('grid-mode');
     grid.innerHTML = '<div class="loading">Loading parameters...</div>';
@@ -921,6 +924,7 @@ async function loadParams() {
             grid.innerHTML = paramHeaderHtml({ includeSaveAs: true }) +
                 '<div class="param-list"><div class="loading">No parameters found</div></div>';
             setupParamHeaderButtons();
+            restoreListPosition(`params:${category}`, grid.querySelector('.param-list'));
             return;
         }
 
@@ -1081,7 +1085,9 @@ async function loadParams() {
         // Setup event handlers for controls
         setupParamControls();
         setupParamHeaderButtons();
+        restoreListPosition(`params:${category}`, grid.querySelector('.param-list'));
     } catch (e) {
+        if (token !== gridLoadToken) return;
         grid.innerHTML = `<div class="error">${escapeHtml(e.message)}</div>`;
     }
 }
@@ -1258,14 +1264,9 @@ function setupParamControls() {
     });
 }
 
-// reloadParamsPreservingScroll refreshes the params display without losing
-// the user's place in the list.
+// Parameter reloads use the same per-page scroll memory as navigation.
 async function reloadParamsPreservingScroll() {
-    const paramList = document.querySelector('.param-list');
-    const scrollTop = paramList ? paramList.scrollTop : 0;
     await loadParams();
-    const newParamList = document.querySelector('.param-list');
-    if (newParamList) newParamList.scrollTop = scrollTop;
 }
 
 // The interest readout tracks the automatic interestingness evaluation
@@ -1447,7 +1448,7 @@ async function handleSaveAs(sourceName = '') {
 
         await saveCurrentParamsAs(cleanName);
         UIState.selectedPresets.set(UIState.presetKey(), cleanName);
-        await loadPresets({ preserveScroll: true });
+        await loadPresets();
         showToast(`Saved "${cleanName}"`);
     } catch (err) {
         if (err && err.cancelled) return;

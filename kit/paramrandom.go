@@ -17,7 +17,7 @@ func randomParamsOnce(category string) map[string]string {
 		}
 	}
 	if category == "effect" || category == "*" {
-		count := 6
+		count := 3
 		if GlobalParams != nil {
 			if configured, err := GetParamInt("global.randeffectcount"); err == nil {
 				count = configured

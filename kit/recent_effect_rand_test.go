@@ -40,7 +40,7 @@ func TestRecentEffectsParticipateInRandomPatches(t *testing.T) {
 	t.Cleanup(func() { ParamDefs, GlobalParams = oldDefs, oldGlobal })
 	t.Setenv("PALETTE_DATAROOT", root)
 	t.Setenv("PALETTE_DATA", "effectrand")
-	GlobalParams = nil // Exercise the default six distinct plugins.
+	GlobalParams = nil // Exercise the default three distinct plugins.
 	if err := LoadParamDefs(); err != nil {
 		t.Fatal(err)
 	}
@@ -115,8 +115,8 @@ func TestRecentEffectsParticipateInRandomPatches(t *testing.T) {
 			}
 			selected[plugin] = true
 		}
-		if len(selected) != 6 {
-			t.Fatalf("Random selected %d distinct plugins; want 6", len(selected))
+		if len(selected) != 3 {
+			t.Fatalf("Random selected %d distinct plugins; want 3", len(selected))
 		}
 		if values["effect.1-particlesystem:spawnmode"] != "0" {
 			t.Fatal("Random must keep particle emission automatic")

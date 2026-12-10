@@ -338,8 +338,9 @@ running state.
 Platform build scripts live under `build/windows`, `build/linux`, and
 `build/macos`. The normal full workflow builds the Go executables, copies
 runtime assets, packages installers, and stages the install layout. On Windows,
-`doit.bat` is the local build/install/run convenience entry point and should be
-run from `build/windows`.
+`doitall.bat` runs the full test/build/install/start workflow from `build/windows`.
+`doit.bat` installs newer build outputs or ready installers without rebuilding,
+then starts Palette if needed. See [the Windows build instructions](building.md).
 
 Windows release executables use Palette's bespoke installer format. The
 `cmd/palette_installer` native stub installs and uninstalls per-user files,

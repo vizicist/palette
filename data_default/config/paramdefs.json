@@ -335,7 +335,7 @@
 
 "global.interesteval": {"valuetype":"bool", "min":"false", "max":"true", "init":"true", "comment":"# auto-evaluate output after Rand" },
 "global.interestlevel": {"valuetype":"float", "min":"0.0", "max":"1.0", "init":"0.80", "comment":"# Interesting level: minimum painting score for accepting random patches; lower is more permissive" },
-"global.randeffectcount": {"valuetype":"int", "min":"0", "max":"10", "init":"6", "comment":"# Number of distinct effect plugins in a random patch; capped at the available plugins" },
+"global.randeffectcount": {"valuetype":"int", "min":"0", "max":"10", "init":"3", "comment":"# Number of distinct effect plugins in a random patch; capped at the available plugins" },
 "global.interestmonitor": {"valuetype":"int", "min":"-1", "max":"8", "init":"-1", "comment":"# monitor to capture, -1 = auto (largest non-primary)" },
 
 "global.attractenabled": {"valuetype":"bool", "min":"false", "max":"true", "init":"false", "comment":"# enable attract mode" },
@@ -473,7 +473,7 @@
 "visual.rotangspeed": {"valuetype":"float", "min":"-120.0", "max":"120.0", "randmin":"-120.0", "randmax":"120.0", "init":"0.0", "comment":"#" },
 "visual.rotauto": {"valuetype":"bool", "min":"false", "max":"true", "randmax":"0.5", "init":"false", "comment":"#" },
 "visual.saturation": {"valuetype":"float", "min":"0.0", "max":"1.0", "randmin":"0.75", "randmax":"1.0", "init":"1.0", "comment":"#" },
-"visual.shape": {"valuetype":"string", "min":"shape", "max":"shape", "randmax":"", "randchoices":["line", "circle", "square", "triangle"], "init":"square", "comment":"# Rand uses randchoices; manual selection keeps all shapes" },
+"visual.shape": {"valuetype":"string", "min":"shape", "max":"shape", "randmax":"", "randchoices":["line", "circle", "square", "triangle", "polygon", "star", "diamond", "cross", "chevron", "arrow", "heart", "crescent", "squircle", "capsule", "teardrop", "gear", "pacman", "rose", "spirograph", "lissajous", "spiral", "logspiral", "blob", "zigzag", "wave", "burst", "concentric", "ring", "arc"], "init":"square", "comment":"# Rand explores built-in shapes; manual selection also includes custom SVG shapes" },
 "visual.shapesides": {"valuetype":"int", "min":"1", "max":"24", "randmin":"3", "randmax":"9", "init":"5", "comment":"# points/petals/arms/teeth, depends on shape" },
 "visual.shapedetail": {"valuetype":"float", "min":"0.0", "max":"1.0", "randmin":"0.2", "randmax":"0.8", "init":"0.5", "comment":"# secondary shape control, depends on shape" },
 "visual.sizefinal": {"valuetype":"float", "min":"0.0", "max":"10.0", "randmin":"0.0", "randmax":"4.0", "init":"0.4", "comment":"#" },

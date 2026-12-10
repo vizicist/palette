@@ -24,6 +24,14 @@ exit /b 1
 "%NODE_EXE%" "%PALETTE_SOURCE%\build\webui_smoke_test.mjs" %*
 if errorlevel 1 exit /b %ERRORLEVEL%
 
+echo ================ Web UI scroll navigation tests
+"%NODE_EXE%" "%PALETTE_SOURCE%\build\webui_scroll_test.mjs"
+if errorlevel 1 exit /b %ERRORLEVEL%
+
+echo ================ Minimal doit workflow tests
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%PALETTE_SOURCE%\build\windows\doit_test.ps1"
+if errorlevel 1 exit /b %ERRORLEVEL%
+
 echo ================ Go kit tests
 pushd "%PALETTE_SOURCE%"
 rem Keep regression tests scoped to runtime packages. Do not include cmd/miditest;
