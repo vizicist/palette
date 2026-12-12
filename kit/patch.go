@@ -1,7 +1,9 @@
 package kit
 
 import (
+	"encoding/json"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"sync"
@@ -10,11 +12,14 @@ import (
 )
 
 type Patch struct {
-	mutex   sync.RWMutex
-	synth   *Synth
-	name    string
-	params  *ParamValues
-	preview previewGestureState
+	mutex        sync.RWMutex
+	synth        *Synth
+	name         string
+	params       *ParamValues
+	preview      previewGestureState
+	presetMutex  sync.Mutex
+	presetName   string
+	presetParams map[string]string
 	// listeners []*PluginInstance
 }
 
@@ -176,6 +181,10 @@ func SigilShapeForPatch(patch string) string {
 }
 
 func (patch *Patch) SaveAndAlert(category string, filename string) error {
+	return patch.saveAndAlert(category, filename, false)
+}
+
+func (patch *Patch) saveAndAlert(category string, filename string, createOnly bool) error {
 
 	LogOfType("saved", "Patch.SaveAndAlert", "category", category, "filename", filename)
 
@@ -184,13 +193,65 @@ func (patch *Patch) SaveAndAlert(category string, filename string) error {
 		LogIfError(err)
 		return err
 	}
-	err := patch.params.Save(category, filename)
+	var err error
+	if category == "patch" {
+		patch.presetMutex.Lock()
+		params := patch.params.paramsForCategory(category)
+		err = saveParamSnapshot(category, filename, params, createOnly)
+		if err == nil {
+			patch.presetName, patch.presetParams = filename, params
+		}
+		patch.presetMutex.Unlock()
+		if err == nil {
+			rememberPresetSelection(category, patch.Name(), filename)
+		}
+	} else if createOnly {
+		if category != "visual" && category != "effect" {
+			return fmt.Errorf("createonly requires a Patch, Visual or Effect preset")
+		}
+		err = saveParamSnapshot(category, filename, patch.params.paramsForCategory(category), true)
+		if err == nil {
+			rememberPresetSelection(category, patch.Name(), filename)
+		}
+		// The accepted settings are already live. Avoid resending the
+		// entire patch to Resolume when saving a category snapshot.
+		return err
+	} else {
+		err = patch.params.Save(category, filename)
+	}
 	if err != nil {
 		LogIfError(err)
 		return err
 	}
 	patch.RefreshAllPatchValues()
 	return nil
+}
+
+type patchPresetEdits struct {
+	Name  string `json:"name"`
+	Dirty bool   `json:"dirty"`
+}
+
+func (patch *Patch) presetEdits() patchPresetEdits {
+	patch.presetMutex.Lock()
+	defer patch.presetMutex.Unlock()
+	return patchPresetEdits{
+		Name:  patch.presetName,
+		Dirty: patch.presetName != "" && !maps.Equal(patch.presetParams, patch.params.paramsForCategory("patch")),
+	}
+}
+
+func updateLoadedPatchPresetName(oldName, newName string) {
+	for _, patch := range Patchs {
+		patch.presetMutex.Lock()
+		if patch.presetName == oldName {
+			patch.presetName = newName
+			if newName == "" {
+				patch.presetParams = nil
+			}
+		}
+		patch.presetMutex.Unlock()
+	}
 }
 
 func (patch *Patch) Name() string {
@@ -313,7 +374,7 @@ func (patch *Patch) API(api string, apiargs map[string]string) (string, error) {
 		if preserveRoute {
 			savedRoute = patch.Get("stepper.route")
 		}
-		err = patch.load(category, paramsMap, savedRoute, preserveRoute)
+		err = patch.loadNamedPreset(category, filename, paramsMap, savedRoute, preserveRoute)
 		if err != nil {
 			return "", err
 		}
@@ -333,7 +394,19 @@ func (patch *Patch) API(api string, apiargs map[string]string) (string, error) {
 		if !okcategory {
 			return "", fmt.Errorf("missing category parameter")
 		}
-		return "", patch.SaveAndAlert(category, filename)
+		createOnly := false
+		if value, ok := apiargs["createonly"]; ok {
+			var err error
+			createOnly, err = strconv.ParseBool(value)
+			if err != nil {
+				return "", fmt.Errorf("patch.save requires createonly=true or false")
+			}
+		}
+		return "", patch.saveAndAlert(category, filename, createOnly)
+
+	case "presetedits":
+		result, err := json.Marshal(patch.presetEdits())
+		return string(result), err
 
 	case "set":
 		name, value, err := GetNameValue(apiargs)
@@ -525,7 +598,25 @@ func (patch *Patch) SetPatchValuesFromQuadMap(paramsmap map[string]any) error {
 }
 
 func (patch *Patch) Load(category string, paramsMap ParamsMap) error {
-	return patch.load(category, paramsMap, "", false)
+	return patch.loadNamedPreset(category, "", paramsMap, "", false)
+}
+
+func (patch *Patch) loadNamedPreset(category, filename string, paramsMap ParamsMap, savedRoute string, preserveRoute bool) error {
+	patch.presetMutex.Lock()
+	defer patch.presetMutex.Unlock()
+	if err := patch.load(category, paramsMap, savedRoute, preserveRoute); err != nil {
+		return err
+	}
+	switch {
+	case category == "patch" && filename != "" && filename != "_Current":
+		// Capture the effective values after defaults, overrides, and route
+		// preservation rather than comparing against the source file.
+		patch.presetName = filename
+		patch.presetParams = patch.params.paramsForCategory("patch")
+	case category == "patch" || IsQuadCategory(category):
+		patch.presetName, patch.presetParams = "", nil
+	}
+	return nil
 }
 
 func (patch *Patch) load(category string, paramsMap ParamsMap, preservedRoute string, preserveRoute bool) error {

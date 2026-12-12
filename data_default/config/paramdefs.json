@@ -334,7 +334,9 @@
 "stepper.samplesplitter_synth": {"valuetype":"string", "min":"synth", "max":"synth", "init":"P_16_C_01", "comment":"# Stepper samplesplitter MIDI destination" },
 
 "global.interesteval": {"valuetype":"bool", "min":"false", "max":"true", "init":"true", "comment":"# auto-evaluate output after Rand" },
-"global.interestlevel": {"valuetype":"float", "min":"0.0", "max":"1.0", "init":"0.80", "comment":"# Interesting level: minimum painting score for accepting random patches; lower is more permissive" },
+"global.interestalgorithm": {"valuetype":"string", "min":"interestalgorithm", "max":"interestalgorithm", "init":"painting", "comment":"# How Rand Seek judges Visual and Effect candidates" },
+"global.interestlevel": {"valuetype":"float", "min":"0.0", "max":"1.0", "init":"0.80", "comment":"# Minimum score for the selected Rand Seek algorithm; lower is more permissive" },
+"global.interestquickreject": {"valuetype":"bool", "min":"false", "max":"true", "init":"false", "comment":"# Let Rand Seek reject weak candidates after the first stroke" },
 "global.randeffectcount": {"valuetype":"int", "min":"0", "max":"10", "init":"3", "comment":"# Number of distinct effect plugins in a random patch; capped at the available plugins" },
 "global.interestmonitor": {"valuetype":"int", "min":"-1", "max":"8", "init":"-1", "comment":"# monitor to capture, -1 = auto (largest non-primary)" },
 

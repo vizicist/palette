@@ -133,6 +133,7 @@ var globalAPIHandlers = map[string]globalAPIHandler{
 	"obssetup":             globalObsSetup,
 	"youtubeupload":        globalYouTubeUpload,
 	"interest_eval":        globalInterestEval,
+	"interest_cancel":      globalInterestCancel,
 	"interest_score":       globalInterestScore,
 	"interest_monitors":    globalInterestMonitors,
 }
@@ -168,7 +169,20 @@ func globalInterestEval(api string, apiargs map[string]string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("global.interest_eval: missing category argument")
 	}
-	return "", StartInterestEvaluation(patch, category)
+	gen, err := StartInterestEvaluation(patch, category)
+	if err != nil || gen == 0 {
+		return "", err
+	}
+	return strconv.FormatInt(gen, 10), nil
+}
+
+func globalInterestCancel(api string, apiargs map[string]string) (string, error) {
+	gen, err := strconv.ParseInt(apiargs["evaluation"], 10, 64)
+	if err != nil || gen <= 0 {
+		return "", fmt.Errorf("global.interest_cancel requires an evaluation ID")
+	}
+	CancelInterestEvaluation(gen)
+	return "", nil
 }
 
 // globalInterestScore returns the most recent evaluation result as JSON.
@@ -852,7 +866,11 @@ func ExecuteSavedAPI(api string, apiargs map[string]string) (result string, err 
 		if IsQuadCategory(category) {
 			return "", RemoveQuadPresetOrLink(category, filename)
 		}
-		return "", RemoveSavedFile(category, filename)
+		err = RemoveSavedFile(category, filename)
+		if err == nil && category == "patch" {
+			updateLoadedPatchPresetName(filename, "")
+		}
+		return "", err
 	case "rename":
 		category, err := needStringArg("category", "saved.rename", apiargs)
 		if err != nil {
@@ -871,7 +889,11 @@ func ExecuteSavedAPI(api string, apiargs map[string]string) (result string, err 
 		if IsQuadCategory(category) {
 			return "", RenameQuadPreset(filename, newname)
 		}
-		return "", RenameSavedFile(category, filename, newname)
+		err = RenameSavedFile(category, filename, newname)
+		if err == nil && category == "patch" {
+			updateLoadedPatchPresetName(filename, newname)
+		}
+		return "", err
 	case "move":
 		category, err := needStringArg("category", "saved.move", apiargs)
 		if err != nil {
@@ -918,7 +940,33 @@ func ExecuteSavedAPI(api string, apiargs map[string]string) (result string, err 
 		return ParamInitValuesForCategory(category)
 	case "paramrands":
 		category := optionalStringArg("category", apiargs, "*")
-		return ParamRandomValuesForCategory(category)
+		var targets []*Patch
+		switch target := apiargs["patch"]; target {
+		case "*":
+			for _, patch := range Patchs {
+				targets = append(targets, patch)
+			}
+		case "":
+		default:
+			patch := GetPatch(target)
+			if patch == nil {
+				return "", fmt.Errorf("no such patch: %s", target)
+			}
+			targets = append(targets, patch)
+		}
+		return ParamRandomValuesForCategory(category, targets...)
+	case "paramrandsettings":
+		return randSettingsForCategory(optionalStringArg("category", apiargs, "*"))
+	case "setparamrand":
+		name, value, err := GetNameValue(apiargs)
+		if err != nil {
+			return "", err
+		}
+		enabled, err := strconv.ParseBool(value)
+		if err != nil {
+			return "", fmt.Errorf("saved.setparamrand requires a boolean value")
+		}
+		return "", setRandEnabled(name, enabled)
 	case "paramenums":
 		return ParamEnumsAsJSON()
 	case "paramdefsjson":

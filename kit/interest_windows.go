@@ -3,8 +3,7 @@
 package kit
 
 // Screen capture for the interestingness evaluation: grabs one monitor,
-// downscaled to a small luma buffer via GDI. Runs at a couple of Hz at
-// most, so plain BitBlt/StretchBlt is plenty.
+// downscaled to a small RGB buffer via GDI.
 
 import (
 	"fmt"
@@ -117,9 +116,7 @@ func ListCaptureMonitors() (string, error) {
 	return out + "]", nil
 }
 
-// CaptureMonitorLuma captures the given monitor (-1 = auto) downscaled to
-// w x h and returns row-major luma values in 0..1.
-func CaptureMonitorLuma(monitor int, w int, h int) ([]float64, error) {
+func captureInterestFrame(monitor int, w int, h int) (*interestFrame, error) {
 
 	captureMutex.Lock()
 	defer captureMutex.Unlock()
@@ -177,12 +174,9 @@ func CaptureMonitorLuma(monitor int, w int, h int) ([]float64, error) {
 	procGdiFlush.Call()
 
 	pixels := unsafe.Slice((*byte)(bitsPtr), w*h*4)
-	luma := make([]float64, w*h)
+	frame := newInterestFrame(w, h)
 	for i := 0; i < w*h; i++ {
-		b := float64(pixels[i*4+0])
-		g := float64(pixels[i*4+1])
-		r := float64(pixels[i*4+2])
-		luma[i] = (0.2126*r + 0.7152*g + 0.0722*b) / 255.0
+		frame.set(i, pixels[i*4+2], pixels[i*4+1], pixels[i*4])
 	}
-	return luma, nil
+	return frame, nil
 }

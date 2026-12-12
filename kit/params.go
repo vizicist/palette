@@ -1,6 +1,7 @@
 package kit
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -61,6 +62,7 @@ func InitParams() {
 		LogWarn("LoadParamDefs", "err", err)
 		// might be fatal, but try to continue
 	}
+	LogIfError(loadRandOverrides())
 
 	GlobalParams = NewParamValues()
 
@@ -262,7 +264,10 @@ func (vals *ParamValues) GetBoolValue(name string) bool {
 }
 
 func (vals *ParamValues) Save(category string, filename string) error {
+	return saveParamSnapshot(category, filename, vals.paramsForCategory(category), false)
+}
 
+func saveParamSnapshot(category, filename string, params map[string]string, createOnly bool) error {
 	LogOfType("saved", "ParamValues.Save", "category", category, "filename", filename)
 
 	path, err := WritableSavedFilePath(category, filename, ".json")
@@ -271,11 +276,6 @@ func (vals *ParamValues) Save(category string, filename string) error {
 		return err
 	}
 
-	// Snapshot under one read lock, then marshal and write outside it: the JSON
-	// encoding and the disk write have no business holding a lock that every
-	// parameter change needs.
-	params := vals.paramsForCategory(category)
-
 	data, err := json.MarshalIndent(struct {
 		Params map[string]string `json:"params"`
 	}{Params: params}, "", "    ")
@@ -283,6 +283,13 @@ func (vals *ParamValues) Save(category string, filename string) error {
 		return err
 	}
 	data = append(data, '\n')
+	if createOnly {
+		err := writeFileAtomic(path, data, 0644, publishNewFile)
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("a preset named %q already exists", filename)
+		}
+		return err
+	}
 	// Atomic, for the same reason as the quad's _Current: this writes the
 	// global _Current and _Boot, which are the settings the engine comes back
 	// up with, and it runs on every global.set.

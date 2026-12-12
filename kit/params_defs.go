@@ -120,6 +120,11 @@ func LoadParamEnums() error {
 		ParamEnums[enumName] = enums
 	}
 
+	// Existing installations keep their local config when the engine is updated.
+	if _, ok := ParamEnums["interestalgorithm"]; !ok {
+		ParamEnums["interestalgorithm"] = interestAlgorithms[:]
+	}
+
 	// Special case: populate "synth" enum from Synths.json
 	loadSynthEnums()
 	loadPitchSetEnums()
@@ -314,15 +319,9 @@ func LoadParamDefs() error {
 
 	ParamDefs = make(map[string]ParamDef)
 
-	path := ConfigFilePath("paramdefs.json")
-	bytes, err := os.ReadFile(path)
+	params, err := readParamDefinitions()
 	if err != nil {
-		return fmt.Errorf("unable to read %s, err=%w", path, err)
-	}
-	var params map[string]any
-	err = json.Unmarshal(bytes, &params)
-	if err != nil {
-		return fmt.Errorf("unable to Unmarshal %s, err=%w", path, err)
+		return err
 	}
 	for name, dat := range params {
 		w := strings.SplitN(name, ".", 2)
@@ -560,9 +559,9 @@ func RandomValueForParam(def ParamDef) string {
 }
 
 // ParamRandomValuesForCategory returns a JSON object mapping param names to random values.
-// Only includes params with randomization settings in their definition.
-func ParamRandomValuesForCategory(category string) (string, error) {
-	randMap := randomParamsOnce(category)
+// Includes the parameters enabled by default or by local Rand preferences.
+func ParamRandomValuesForCategory(category string, targets ...*Patch) (string, error) {
+	randMap := randomParamsOnce(category, targets...)
 	jsonBytes, err := json.Marshal(randMap)
 	if err != nil {
 		return "", fmt.Errorf("ParamRandomValuesForCategory: %w", err)
@@ -580,14 +579,43 @@ func ParamEnumsAsJSON() (string, error) {
 	return string(jsonBytes), nil
 }
 
-// ParamDefsAsJSON returns paramdefs.json content directly
-func ParamDefsAsJSON() (string, error) {
+// Supply missing Rand Seek settings in memory for older files, for the engine
+// and the web UI. Never replace an existing definition or edit local files.
+func readParamDefinitions() (map[string]any, error) {
 	path := ConfigFilePath("paramdefs.json")
 	bytes, err := os.ReadFile(path)
 	if err != nil {
-		return "", fmt.Errorf("ParamDefsAsJSON: %w", err)
+		return nil, err
 	}
-	return string(bytes), nil
+	var defs map[string]any
+	if err := json.Unmarshal(bytes, &defs); err != nil {
+		return nil, fmt.Errorf("unable to unmarshal %s: %w", path, err)
+	}
+	if defs == nil {
+		return nil, fmt.Errorf("empty paramdefs.json")
+	}
+	if _, ok := defs["global.interestalgorithm"]; !ok {
+		defs["global.interestalgorithm"] = map[string]any{
+			"valuetype": "string", "min": "interestalgorithm", "max": "interestalgorithm",
+			"init": "painting", "comment": "# How Rand Seek judges Visual and Effect candidates",
+		}
+	}
+	if _, ok := defs["global.interestquickreject"]; !ok {
+		defs["global.interestquickreject"] = map[string]any{
+			"valuetype": "bool", "min": "false", "max": "true",
+			"init": "false", "comment": "# Let Rand Seek reject weak candidates after the first stroke",
+		}
+	}
+	return defs, nil
+}
+
+func ParamDefsAsJSON() (string, error) {
+	defs, err := readParamDefinitions()
+	if err != nil {
+		return "", err
+	}
+	bytes, err := json.Marshal(defs)
+	return string(bytes), err
 }
 
 func OverrideMap() ParamsMap {

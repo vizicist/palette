@@ -26,7 +26,8 @@ function setup(level = 1) {
     const API = {
         getSavedList: async category => [`${category}.First`, `${category}.Second`],
         getGlobalParams: async () => 'global.test=0.5\n',
-        getPatchParams: async (patch, category) => `${category}.test=0.5\n`
+        getPatchParams: async (patch, category) => `${category}.test=0.5\n`,
+        getParamRandSettings: async () => ({})
     };
     const context = vm.createContext({
         UIState: state, API, patchNames,
@@ -49,6 +50,25 @@ function setup(level = 1) {
         await (params ? context.loadParams() : context.loadPresets());
     }
     return { state, grid, API, context, navigate };
+}
+
+// The header mirrors the global settings on both global and per-pad pages.
+{
+    const t = setup();
+    t.state.paramEnums.interestalgorithm = ['painting', 'color', 'geometry', 'motion', 'multitouch', 'discovery'];
+    t.state.paramDefs['global.interestalgorithm'] = { valuetype: 'string', min: 'interestalgorithm' };
+    t.API.getGlobalParams = async () => 'global.interestalgorithm=geometry\nglobal.interestlevel=0.000000\n';
+    for (const category of ['visual', 'effect', 'misc', 'sound', 'global']) {
+        await t.navigate(category, true);
+        const html = t.grid.html.split('<div class="param-list">')[0];
+        assert.match(html, /Rand Seek.*Rand One.*id="rand-algorithm".*id="rand-level".*Save As/);
+        assert.match(html, /value="geometry" selected/);
+        assert.equal((html.match(/<option /g) || []).length, 6);
+        assert.equal(vm.runInContext('randLevel', t.context), 0, 'level zero is valid');
+    }
+    t.API.getPatchParams = async () => '';
+    await t.navigate('patch', true);
+    assert.doesNotMatch(t.grid.html, /rand-level|rand-algorithm/);
 }
 
 // Every category keeps separate preset/parameter positions in every GUI mode.

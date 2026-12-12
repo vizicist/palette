@@ -24,7 +24,7 @@ func TestRandomEffectCountUsesDistinctPlugins(t *testing.T) {
 				values[name] = "true"
 			}
 		}
-		setRandomEffectCount(values, count)
+		setRandomEffectCount(values, count, nil)
 		plugins := map[string]bool{}
 		enabled := 0
 		for key, value := range values {
@@ -41,7 +41,7 @@ func TestRandomEffectCountUsesDistinctPlugins(t *testing.T) {
 		if enabled != want || len(plugins) != want {
 			t.Errorf("count %d: enabled %d instances of %d types; want %d distinct plugins", count, enabled, len(plugins), want)
 		}
-		if values["effect.1-optout"] != "false" || values["effect.1-plugin0:amount"] != "0.42" {
+		if _, written := values["effect.1-optout"]; written || values["effect.1-plugin0:amount"] != "0.42" {
 			t.Errorf("effect count changed unrelated controls or enabled an opted-out plugin: %+v", values)
 		}
 	}

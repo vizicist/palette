@@ -38,7 +38,9 @@ export const API = {
     getParamDefs(category) { return this.call('saved.paramdefs', { category }); },
     getParamDefsJson() { return this.call('saved.paramdefsjson'); },
     getParamInits(category) { return this.call('saved.paraminits', { category }); },
-    getParamRands(category) { return this.call('saved.paramrands', { category }); },
+    getParamRands(category, patch) { return this.call('saved.paramrands', { category, patch }); },
+    getParamRandSettings(category) { return this.call('saved.paramrandsettings', { category }); },
+    setParamRand(name, enabled) { return this.call('saved.setparamrand', { name, value: String(enabled) }); },
     getParamEnums() { return this.call('saved.paramenums'); },
     removeSaved(category, filename) { return this.call('saved.remove', { category, filename }); },
     renameSaved(category, filename, newname) { return this.call('saved.rename', { category, filename, newname }); },
@@ -51,8 +53,13 @@ export const API = {
     loadPatch(patch, category, filename) {
         return this.call('patch.load', { patch, category, filename });
     },
-    savePatch(patch, category, filename) {
-        return this.call('patch.save', { patch, category, filename });
+    savePatch(patch, category, filename, { createOnly = false } = {}) {
+        const params = { patch, category, filename };
+        if (createOnly) params.createonly = 'true';
+        return this.call('patch.save', params);
+    },
+    getPatchPresetEdits(patch) {
+        return this.call('patch.presetedits', { patch });
     },
     audioReset() { return this.call('global.audio_reset'); },
     completeReset() { return this.audioReset(); },

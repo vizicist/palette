@@ -1592,7 +1592,8 @@ body:not(.touch-input) #controls button:hover {
     font-size: 23px;
 }
 
-.param-header-btn:hover {
+.param-header-btn:hover,
+.param-header-btn[aria-pressed="true"] {
     background: var(--highlight);
 }
 
@@ -1605,6 +1606,50 @@ body:not(.touch-input) #controls button:hover {
     background: #5a2222;
 }
 
+.rand-settings,
+.rand-level {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.rand-settings {
+    flex-wrap: wrap;
+    min-width: 0;
+}
+
+.rand-settings .param-select {
+    width: 155px;
+    min-height: 44px;
+}
+
+.rand-level {
+    font-size: 20px;
+    color: var(--text);
+}
+
+#rand-level {
+    width: clamp(105px, 12vw, 170px);
+    height: 44px;
+    accent-color: #0aa;
+    cursor: pointer;
+    margin: 0;
+}
+
+#rand-level-value {
+    color: #0cc;
+    font-variant-numeric: tabular-nums;
+    min-width: 5ch;
+}
+
+@media (max-width: 1024px) {
+    .param-header, .rand-settings, .rand-level { gap: 6px; }
+    .param-header { padding: 8px; }
+    .param-header-btn { font-size: 19px; padding: 8px 10px; }
+    .rand-settings .param-select { width: 136px; padding: 6px; font-size: 19px; }
+    .rand-level { font-size: 18px; }
+}
+
 /* Result of the automatic interestingness evaluation after a Rand */
 .interest-readout {
     align-self: center;
@@ -1612,7 +1657,7 @@ body:not(.touch-input) #controls button:hover {
     font-family: monospace;
     font-size: 17px;
     color: #7aa;
-    white-space: nowrap;
+    white-space: normal;
 }
 
 .interest-readout.interest-rejected {
@@ -1897,6 +1942,32 @@ body.performance-mode .page-overlay > * {
     text-overflow: ellipsis;
 }
 
+.param-rand-toggle {
+    flex: 0 0 auto;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 1px solid #777;
+    border-radius: 4px;
+    background: #161616;
+    color: #bbb;
+    font-family: inherit;
+    font-size: 15px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.param-rand-toggle[aria-pressed="true"] {
+    border-color: #63cdb6;
+    background: #214d45;
+    color: #d1fff2;
+}
+
+.param-rand-toggle:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
 /* Shown next to a param name in all-patches (*) mode when the four patches
    have different values; hover for the per-patch breakdown. */
 .param-mixed {
@@ -1938,10 +2009,6 @@ body.performance-mode .page-overlay > * {
 
 .param-toggle {
     padding: 4px 14px;
-}
-
-.effect-main-row {
-    padding-left: 0;
 }
 
 .effect-toggle {

@@ -113,6 +113,14 @@ func TestCaptureMonitorSmoke(t *testing.T) {
 	t.Logf("live capture metrics: %+v", m)
 }
 
+func BenchmarkInterestMonitorCapture(b *testing.B) {
+	for b.Loop() {
+		if _, err := captureInterestFrame(-1, interestCaptureSize, interestCaptureSize); err != nil {
+			b.Skip(err)
+		}
+	}
+}
+
 // TestListCaptureMonitors verifies the monitor listing on machines with a
 // display, and logs it so the capture indexes can be inspected.
 func TestListCaptureMonitors(t *testing.T) {

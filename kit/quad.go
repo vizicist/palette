@@ -419,7 +419,7 @@ func (quad *Quad) Load(category string, filename string) error {
 			}
 		}
 		for _, patch := range quad.patch {
-			err := patch.load(category, paramsMap, savedRoutes[patch.Name()], preserveRoutes)
+			err := patch.loadNamedPreset(category, filename, paramsMap, savedRoutes[patch.Name()], preserveRoutes)
 			if err != nil {
 				LogIfError(err)
 				lasterr = err

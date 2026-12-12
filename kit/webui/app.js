@@ -5,6 +5,7 @@ import { applyUISnapshot, requestUISnapshot, setupUIStateFeed } from './ui_nats.
 import { handleOBSRecordStatus, setupRecording, updateRecordButtonVisibility } from './recorder.js';
 import { setupVirtualKeyboard, showVirtualKeyboard } from './virtual-keyboard.js';
 import { setupActionMenu, showActionMenu } from './action-menu.js';
+import { suggestRandPresetName } from './rand-preset-name.js';
 import { createPatchSelectionController } from './patch-selection.js';
 import {
     applyAttractVideoResize,
@@ -310,15 +311,23 @@ async function showSigilSequencer() {
 // setCurrentParam sets a parameter according to the current category/patch
 // selection: global params via the global API, '*' fans out to all patches,
 // otherwise just the selected patch.
-async function setCurrentParam(paramName, valueStr) {
-    if (UIState.currentCategory === 'global') {
-        await API.setGlobalParam(paramName, valueStr);
-    } else if (UIState.currentPatch === '*') {
-        for (const p of patchNames) {
-            await API.setPatchParam(p, paramName, valueStr);
-        }
-    } else {
-        await API.setPatchParam(UIState.currentPatch, paramName, valueStr);
+function setCurrentParam(paramName, valueStr) {
+    if (UIState.currentCategory === 'global') return API.setGlobalParam(paramName, valueStr);
+    const targets = UIState.currentPatch === '*' ? patchNames : [UIState.currentPatch];
+    return trackPatchWrite(async () => {
+        for (const patch of targets) await API.setPatchParam(patch, paramName, valueStr);
+    });
+}
+
+const pendingPatchWrites = new Set();
+
+async function trackPatchWrite(write) {
+    const pending = write();
+    pendingPatchWrites.add(pending);
+    try {
+        return await pending;
+    } finally {
+        pendingPatchWrites.delete(pending);
     }
 }
 
@@ -428,15 +437,19 @@ function savedPresetNamesFromList(list) {
     return presets;
 }
 
-// bindPresetButton wires a preset grid button. A single click always loads the
-// preset immediately. In pro/pro2 advanced mode a double click additionally
-// opens the preset action menu (Save As / Move / Rename / Delete); the load from
-// the first click is harmless, so the two gestures don't need to be kept apart.
+// Keep the second click and the action menu from replacing a Patch save prompt.
+// A clean Patch can still be loaded on the first click and managed on double-click.
 function bindPresetButton(btn) {
     const name = btn.dataset.name;
-    btn.addEventListener('click', () => loadPreset(name));
-    btn.addEventListener('dblclick', () => {
-        if (presetActionsAvailable()) handlePresetActions(name);
+    const isPatchPreset = UIState.currentCategory === 'patch';
+    let firstClick;
+    btn.addEventListener('click', event => {
+        if (isPatchPreset && event.detail > 1) return;
+        firstClick = loadPreset(name);
+    });
+    btn.addEventListener('dblclick', async () => {
+        if (isPatchPreset && (!await firstClick || !btn.isConnected)) return;
+        if (presetActionsAvailable()) await handlePresetActions(name);
     });
 }
 
@@ -874,13 +887,17 @@ function syncStepperTiming(status) {
     UIState.syncStepperTiming(status);
 }
 
-async function loadParams() {
+async function loadParams({ keepVisible = false } = {}) {
     const grid = document.getElementById('preset-grid');
-    rememberListPosition();
     const category = UIState.currentCategory;
     const token = ++gridLoadToken;
-    grid.classList.remove('grid-mode');
-    grid.innerHTML = '<div class="loading">Loading parameters...</div>';
+    const algorithmVersion = randAlgorithmVersion;
+    const levelVersion = randLevelVersion;
+    if (!keepVisible) {
+        rememberListPosition();
+        grid.classList.remove('grid-mode');
+        grid.innerHTML = '<div class="loading">Loading parameters...</div>';
+    }
 
     try {
         // Load paramdefs and paramenums if not cached (for string param dropdowns)
@@ -921,11 +938,33 @@ async function loadParams() {
         // Parse "name=value\n" format
         const lines = paramsStr.split('\n').filter(l => l.trim());
         if (lines.length === 0) {
+            rememberListPosition();
             grid.innerHTML = paramHeaderHtml({ includeSaveAs: true }) +
                 '<div class="param-list"><div class="loading">No parameters found</div></div>';
             setupParamHeaderButtons();
             restoreListPosition(`params:${category}`, grid.querySelector('.param-list'));
             return;
+        }
+
+        await Promise.allSettled([...pendingRandSettings.values()]);
+        if (token !== gridLoadToken) return;
+        const [randSettings, interestParams] = await Promise.all([
+            API.getParamRandSettings(category).catch(err => {
+                console.error('Could not load Rand settings:', err);
+                return {};
+            }),
+            category === 'global' ? paramsStr : API.getGlobalParams('global.interest').catch(err => {
+                console.error('Could not load Rand Seek settings:', err);
+                return '';
+            })
+        ]);
+        if (token !== gridLoadToken) return;
+        const interest = parseParamLines(interestParams);
+        const algorithm = interest[algorithmParam];
+        if (algorithm && algorithmVersion === randAlgorithmVersion && !algorithmWrite) randAlgorithm = algorithm;
+        const level = Number(interest[levelParam]);
+        if (Number.isFinite(level) && levelVersion === randLevelVersion && !levelWrite) {
+            randLevel = savedRandLevel = level;
         }
 
         // Parse into array of {name, value}
@@ -970,7 +1009,6 @@ async function loadParams() {
 
             let rowClass = 'param-row';
             if (isEffectSubParam) rowClass += ' effect-sub-param';
-            if (isMainEffectBool) rowClass += ' effect-main-row';
             html += `<div class="${rowClass}" data-param="${escapeHtml(p.name)}">`;
 
             // In all-patches mode, flag params whose values differ between
@@ -985,6 +1023,7 @@ async function loadParams() {
                 const isEnabled = p.value === 'true';
                 const btnClass = isEnabled ? 'effect-toggle-enabled' : 'effect-toggle-disabled';
                 const symbol = isEnabled ? '-' : '+';
+                html += paramRandButton(p.name, randSettings[p.name]);
                 html += `<button class="param-ctrl effect-toggle ${btnClass}" data-action="toggle">`;
                 html += `<span class="effect-symbol">${symbol}</span>`;
                 html += `<span class="effect-label">${escapeHtml(p.name)}${mixedBadge}</span>`;
@@ -993,6 +1032,7 @@ async function loadParams() {
                 html += `<span class="param-controls"></span>`;
             } else {
                 html += `<span class="param-name">${escapeHtml(p.name)}${mixedBadge}</span>`;
+                html += paramRandButton(p.name, randSettings[p.name]);
                 // Use slider for numeric params in effect sub-params, visual, sound, misc
                 const isFloat = isNumeric && p.value.includes('.');
                 const isInt = isNumeric && !p.value.includes('.');
@@ -1080,6 +1120,7 @@ async function loadParams() {
         }
         html += '</div>';
 
+        rememberListPosition();
         grid.innerHTML = html;
 
         // Setup event handlers for controls
@@ -1088,12 +1129,97 @@ async function loadParams() {
         restoreListPosition(`params:${category}`, grid.querySelector('.param-list'));
     } catch (e) {
         if (token !== gridLoadToken) return;
-        grid.innerHTML = `<div class="error">${escapeHtml(e.message)}</div>`;
+        if (keepVisible) showToast('Could not refresh parameters: ' + e.message);
+        else grid.innerHTML = `<div class="error">${escapeHtml(e.message)}</div>`;
     }
 }
 
 // Parameter categories with space for Rand's evaluation readout.
 const interestCategories = ['misc', 'sound', 'visual', 'effect'];
+const algorithmParam = 'global.interestalgorithm';
+let randAlgorithm = '';
+let randAlgorithmVersion = 0;
+let algorithmWrite = null;
+const levelParam = 'global.interestlevel';
+let randLevel = null;
+let savedRandLevel = null;
+let randLevelVersion = 0;
+let levelWrite = null;
+
+function syncRandLevel() {
+    const output = document.getElementById('rand-level-value');
+    if (output) output.textContent = randLevel == null ? '—' : randLevel.toFixed(3);
+    for (const slider of document.querySelectorAll(`#rand-level, .param-row[data-param="${levelParam}"] .param-slider`)) {
+        slider.disabled = randLevel == null;
+        if (slider.disabled) continue;
+        slider.value = String(randLevel);
+        const label = slider.closest('.param-row')?.querySelector('.param-value');
+        if (label) label.textContent = randLevel.toFixed(3);
+    }
+}
+
+// Keep dragging responsive while serializing writes. Intermediate values
+// are superseded by the latest position if the engine is still saving.
+async function saveRandLevel() {
+    try {
+        while (randLevel !== savedRandLevel) {
+            const value = randLevel;
+            await API.setGlobalParam(levelParam, value.toFixed(3));
+            savedRandLevel = value;
+        }
+    } catch (err) {
+        randLevel = savedRandLevel;
+        syncRandLevel();
+        showToast('Could not set interest level: ' + err.message);
+    } finally {
+        randLevelVersion++;
+        levelWrite = null;
+    }
+}
+
+function changeRandLevel(value) {
+    const next = Number(value);
+    if (!Number.isFinite(next) || next === randLevel) return;
+    randLevel = next;
+    randLevelVersion++;
+    syncRandLevel();
+    if (!levelWrite) levelWrite = saveRandLevel();
+    return levelWrite;
+}
+
+// The header and the Global parameter row edit the same engine setting.
+function syncRandAlgorithm(value) {
+    const controls = document.querySelectorAll(`#rand-algorithm, .param-row[data-param="${algorithmParam}"] .param-select`);
+    for (const select of controls) {
+        select.disabled = !!algorithmWrite;
+        if (value) select.value = value;
+        const hidden = select.closest('.param-row')?.querySelector('.param-value');
+        if (hidden) hidden.textContent = select.value;
+    }
+}
+
+async function changeRandAlgorithm(value) {
+    if (algorithmWrite || value === randAlgorithm) return;
+    // Invalidate the old score, including an evaluation still waiting for its ID.
+    randAlgorithmVersion++;
+    if (randRun?.evaluation) {
+        cancelRandEvaluation(randRun.evaluation);
+        randRun.evaluation = null;
+    }
+    setInterestReadout('', '', UIState.currentCategory);
+    algorithmWrite = API.setGlobalParam(algorithmParam, value);
+    syncRandAlgorithm(value);
+    try {
+        await algorithmWrite;
+        randAlgorithm = value;
+    } catch (err) {
+        showToast('Could not change Rand algorithm: ' + err.message);
+    } finally {
+        algorithmWrite = null;
+        randAlgorithmVersion++;
+        syncRandAlgorithm(randAlgorithm);
+    }
+}
 
 // Init/Rand only make sense where there are params to act on; Save As is
 // offered even on the categories with none (Quad, Patch), since it saves
@@ -1102,7 +1228,21 @@ function paramHeaderHtml({ includeInitRand = false, includeSaveAs = false } = {}
     let html = '<div class="param-header">';
     if (includeInitRand) {
         html += '<button class="param-header-btn" id="btn-param-init">Init</button>';
-        html += '<button class="param-header-btn" id="btn-param-rand">Rand</button>';
+        html += `<button class="param-header-btn" id="btn-param-rand-seek" aria-pressed="${isRandSeeking()}">Rand Seek</button>`;
+        html += '<button class="param-header-btn" id="btn-param-rand-one">Rand One</button>';
+        html += '<div class="rand-settings">';
+        const choices = UIState.paramEnums?.interestalgorithm;
+        if (choices?.length) {
+            html += '<select id="rand-algorithm" class="param-select" aria-label="Rand Seek algorithm" title="Rand Seek algorithm for Visual and Effect">';
+            if (!choices.includes(randAlgorithm)) html += '<option disabled selected>Algorithm</option>';
+            for (const choice of choices) {
+                html += `<option value="${escapeHtml(choice)}"${choice === randAlgorithm ? ' selected' : ''}>${escapeHtml(choice)}</option>`;
+            }
+            html += '</select>';
+        }
+        html += '<div class="rand-level"><label for="rand-level">Level</label>' +
+            '<input id="rand-level" type="range" min="0" max="1" step="0.001" aria-label="Rand Seek interest level" title="Minimum score for Rand Seek">' +
+            '<output id="rand-level-value" for="rand-level"></output></div></div>';
     }
     if (includeSaveAs) {
         html += '<button class="param-header-btn" id="btn-param-saveas">Save As</button>';
@@ -1114,13 +1254,52 @@ function paramHeaderHtml({ includeInitRand = false, includeSaveAs = false } = {}
         const showReadout = interestReadout.category === UIState.currentCategory;
         const readoutCls = showReadout && interestReadout.cls ? ' ' + interestReadout.cls : '';
         const readoutText = showReadout ? escapeHtml(interestReadout.text) : '';
-        html += `<span class="interest-readout${readoutCls}" id="interest-readout">${readoutText}</span>`;
+        html += `<span class="interest-readout${readoutCls}" id="interest-readout" aria-live="polite">${readoutText}</span>`;
     }
     html += '</div>';
     return html;
 }
 
+const pendingRandSettings = new Map();
+
+function randButtonTitle(enabled) {
+    return enabled ? 'Included in Rand' : 'Kept unchanged by Rand';
+}
+
+function paramRandButton(name, setting = {}) {
+    const enabled = !!setting.enabled;
+    const title = setting.available ? randButtonTitle(enabled) : 'No random values available';
+    return `<button type="button" class="param-rand-toggle" aria-label="Include ${escapeHtml(name)} in Rand" ` +
+        `title="${title}" aria-pressed="${enabled}"${setting.available ? '' : ' disabled'}>R</button>`;
+}
+
+async function toggleParamRand(button) {
+    const name = button.closest('.param-row').dataset.param;
+    if (pendingRandSettings.has(name)) return;
+    const enabled = button.getAttribute('aria-pressed') !== 'true';
+    stopRand({ showStatus: isRandSeeking() });
+    button.disabled = true;
+    const pending = API.setParamRand(name, enabled);
+    pendingRandSettings.set(name, pending);
+    try {
+        await pending;
+        for (const current of document.querySelectorAll('.param-rand-toggle')) {
+            if (current.closest('.param-row').dataset.param !== name) continue;
+            current.setAttribute('aria-pressed', String(enabled));
+            current.title = randButtonTitle(enabled);
+        }
+    } catch (err) {
+        showToast('Could not change Rand setting: ' + err.message);
+    } finally {
+        pendingRandSettings.delete(name);
+        button.disabled = false;
+    }
+}
+
 function setupParamControls() {
+    document.querySelectorAll('.param-rand-toggle').forEach(button => {
+        button.addEventListener('click', () => toggleParamRand(button));
+    });
     // Increment/decrement buttons
     document.querySelectorAll('.param-ctrl').forEach(btn => {
         btn.addEventListener('click', async (e) => {
@@ -1181,6 +1360,7 @@ function setupParamControls() {
             const valueEl = row.querySelector('.param-value');
             const isInt = slider.classList.contains('param-slider-int');
             const valueStr = isInt ? String(parseInt(slider.value)) : parseFloat(slider.value).toFixed(3);
+            if (paramName === levelParam) return changeRandLevel(valueStr);
 
             // Update display immediately
             valueEl.textContent = valueStr;
@@ -1196,12 +1376,13 @@ function setupParamControls() {
     });
 
     // Select dropdowns for string params with enums
-    document.querySelectorAll('.param-select').forEach(select => {
+    document.querySelectorAll('.param-row .param-select').forEach(select => {
         select.addEventListener('change', async (e) => {
             const row = select.closest('.param-row');
             const paramName = row.dataset.param;
             const valueEl = row.querySelector('.param-value');
             const valueStr = select.value;
+            if (paramName === algorithmParam) return changeRandAlgorithm(valueStr);
 
             // Update hidden value element
             valueEl.textContent = valueStr;
@@ -1269,11 +1450,36 @@ async function reloadParamsPreservingScroll() {
     await loadParams();
 }
 
-// The interest readout tracks the automatic interestingness evaluation
-// that follows a Rand (random gestures + screen scoring, see
-// kit/interest.go) and shows the result in the params header. A newer
-// Rand supersedes an older poll.
-let interestPollGeneration = 0;
+let randRun = null;
+let randWrite = null;
+
+function isRandSeeking() {
+    return !!randRun?.seek && !randRun.cancelled;
+}
+
+function updateRandSeekButton() {
+    document.getElementById('btn-param-rand-seek')?.setAttribute('aria-pressed', String(isRandSeeking()));
+}
+
+function cancelRandEvaluation(evaluation) {
+    if (evaluation) {
+        API.call('global.interest_cancel', { evaluation: String(evaluation) })
+            .catch(err => console.error('Could not cancel Rand evaluation:', err));
+    }
+}
+
+function stopRand({ showStatus = false, offerOnStop = false } = {}) {
+    if (!randRun) return;
+    // Navigation or another action can supersede a manual stop while
+    // the current draw or the preset list is still arriving.
+    randRun.offerOnStop = offerOnStop;
+    if (randRun.cancelled) return;
+    randRun.cancelled = true;
+    cancelRandEvaluation(randRun.evaluation);
+    randRun.evaluation = null;
+    setInterestReadout(showStatus ? 'Seek stopped' : '', '', randRun.category);
+    updateRandSeekButton();
+}
 
 // The readout's current content, kept in module state and re-rendered by
 // paramHeaderHtml, so a params-view reload doesn't wipe the number.
@@ -1295,21 +1501,49 @@ async function fetchInterestScore() {
     return (typeof raw === 'string') ? JSON.parse(raw) : (raw || {});
 }
 
-// waitForInterestResult polls until an evaluation result newer than
-// beforeTime lands, or returns null on timeout or when a newer Rand has
-// taken over.
-async function waitForInterestResult(gen, beforeTime) {
+async function waitForInterestResult(run) {
     const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-    for (let i = 0; i < 24; i++) {
-        await sleep(500);
-        if (gen !== interestPollGeneration) return null;
+    // Notice quick rejections promptly. Keep the 30-second timeout for
+    // slow displays and large Discovery libraries.
+    for (let i = 0; i < 120; i++) {
+        await sleep(250);
+        if (run.cancelled || !run.evaluation) return null;
         let result;
         try {
             result = await fetchInterestScore();
         } catch (err) {
             continue;
         }
-        if (result.time && result.time !== beforeTime) return result;
+        if (String(result.evaluation) === String(run.evaluation)) return result;
+    }
+    return null;
+}
+
+// Changing the algorithm during a seek repeats the evaluation of the same
+// settings. It does not consume another attempt or randomize the patch.
+async function evaluateRandCandidate(run, patch, attempt) {
+    const category = run.category;
+    while (!run.cancelled) {
+        await Promise.allSettled([algorithmWrite, levelWrite]);
+        if (run.cancelled) return null;
+        const version = randAlgorithmVersion;
+        const algorithm = randAlgorithm || 'painting';
+        setInterestReadout(`${algorithm}: evaluating (try ${attempt})`, '', category);
+        const evaluation = await API.call('global.interest_eval', { patch, category });
+        if (run.cancelled || version !== randAlgorithmVersion) {
+            cancelRandEvaluation(evaluation);
+            continue;
+        }
+        run.evaluation = evaluation;
+        const result = evaluation ? await waitForInterestResult(run) : null;
+        if (run.cancelled || version !== randAlgorithmVersion) continue;
+        run.evaluation = null;
+        if (result === null) {
+            cancelRandEvaluation(evaluation);
+            setInterestReadout(evaluation ? `${algorithm}: timed out` : 'Evaluation disabled', '', category);
+            return null;
+        }
+        return result;
     }
     return null;
 }
@@ -1317,73 +1551,159 @@ async function waitForInterestResult(gen, beforeTime) {
 // How many Rands to try before giving up on reaching Interesting level.
 const RAND_MAX_ATTEMPTS = 10;
 
-async function applyRandValues() {
-    const randValues = await API.getParamRands(UIState.currentCategory);
-    if (UIState.currentPatch === '*') {
-        await Promise.all(patchNames.map(p => API.setPatchParams(p, randValues)));
-    } else {
-        await API.setPatchParams(UIState.currentPatch, randValues);
+async function doRand(seek) {
+    if (seek && isRandSeeking()) {
+        stopRand({ showStatus: true, offerOnStop: true });
+        return;
     }
-}
-
-// doRand applies random values and, for screen-visible categories, waits
-// for the automatic interestingness evaluation. Anything short of an
-// acceptance level triggers another Rand, up to RAND_MAX_ATTEMPTS.
-// Pressing Rand again supersedes a loop already in progress.
-async function doRand() {
+    stopRand();
     const category = UIState.currentCategory;
-    const evalCategory =
-        (category === 'visual' || category === 'effect') ? category : null;
-    const gen = ++interestPollGeneration;
+    const selectedPatch = UIState.currentPatch;
+    const targets = selectedPatch === '*' ? patchNames : [selectedPatch];
+    const evaluate = seek && (category === 'visual' || category === 'effect');
+    const run = { seek, category, cancelled: false, evaluation: null };
+    let appliedValues = {};
+    randRun = run;
+    updateRandSeekButton();
+    setInterestReadout(evaluate ? 'Seeking…' : '', '', category);
 
     try {
-        for (let attempt = 1; attempt <= RAND_MAX_ATTEMPTS; attempt++) {
-            await applyRandValues();
-
-            let beforeTime = '';
-            if (evalCategory) {
-                try {
-                    beforeTime = (await fetchInterestScore()).time || '';
-                } catch (err) { /* no previous result */ }
-                API.call('global.interest_eval', {
-                    patch: UIState.currentPatch,
-                    category: evalCategory,
-                }).catch(err => console.error('interest_eval failed:', err));
+        // A write already sent to the engine finishes before the next draw.
+        if (randWrite) await Promise.allSettled([randWrite]);
+        await Promise.all([...pendingRandSettings.values()]);
+        await Promise.allSettled([algorithmWrite, levelWrite]);
+        if (evaluate && !randAlgorithm) {
+            const version = randAlgorithmVersion;
+            const current = await API.call('global.get', { name: algorithmParam });
+            if (version === randAlgorithmVersion) randAlgorithm = current || 'painting';
+        }
+        let algorithm = randAlgorithm;
+        for (let attempt = 1; attempt <= (evaluate ? RAND_MAX_ATTEMPTS : 1); attempt++) {
+            if (run.cancelled) return;
+            const randValues = await API.getParamRands(category, selectedPatch);
+            if (run.cancelled) return;
+            const write = trackPatchWrite(async () => {
+                if (category === 'global') {
+                    for (const [name, value] of Object.entries(randValues)) await API.setGlobalParam(name, value);
+                } else {
+                    await setParamsOnPatches(targets, randValues);
+                }
+            });
+            randWrite = write;
+            try {
+                await write;
+                appliedValues = randValues;
+            } finally {
+                if (randWrite === write) randWrite = null;
             }
 
-            // Refresh the params display, staying where the user was
-            await reloadParamsPreservingScroll();
-            if (!evalCategory) return;
+            if (randRun === run && UIState.showingParams && UIState.currentCategory === category &&
+                UIState.currentPatch === selectedPatch) await loadParams({ keepVisible: true });
+            if (run.cancelled || !evaluate) return;
 
-            setInterestReadout(`painting: evaluating (try ${attempt})`, '', category);
-            const result = await waitForInterestResult(gen, beforeTime);
-            if (gen !== interestPollGeneration) return; // a newer Rand took over
-            if (result === null) {
-                // No result arrived (evaluation disabled or engine too
-                // old); keep this Rand rather than looping blind.
-                setInterestReadout('', '', category);
-                return;
-            }
+            const result = await evaluateRandCandidate(run, selectedPatch, attempt);
+            if (run.cancelled || !result) return;
+            algorithm = result.algorithm || randAlgorithm;
             if (result.error) {
-                setInterestReadout('painting: unavailable', '', category);
+                setInterestReadout(`${algorithm}: unavailable`, '', category);
                 return;
+            }
+            if (result.earlyRejection) {
+                setInterestReadout(`${algorithm}: ${result.earlyRejection} — seeking`, 'interest-rejected', category);
+                continue;
             }
 
             const score = Number(result.score).toFixed(2);
             const accepted = result.accepted === true;
             if (accepted) {
                 const tries = attempt > 1 ? `, try ${attempt}` : '';
-                setInterestReadout(`painting: ${score} (accepted${tries})`, 'interest-accepted', category);
+                setInterestReadout(`${algorithm}: ${score} (accepted${tries})`, 'interest-accepted', category);
+                run.seek = false;
+                updateRandSeekButton();
+                await offerRandPreset(run, selectedPatch, randValues, result);
                 return;
             }
-            setInterestReadout(`painting: ${score} — re-randing`,
+            setInterestReadout(`${algorithm}: ${score} — seeking`,
                 'interest-rejected', category);
         }
-        setInterestReadout(`painting: none accepted in ${RAND_MAX_ATTEMPTS} tries`, '', category);
+        setInterestReadout(`${algorithm}: none accepted in ${RAND_MAX_ATTEMPTS} tries`, '', category);
     } catch (err) {
-        console.error('Failed to randomize params:', err);
-        showToast('Rand failed: ' + err.message);
+        if (!run.cancelled) {
+            setInterestReadout('', '', category);
+            console.error('Failed to randomize params:', err);
+            showToast('Rand failed: ' + err.message);
+        }
+    } finally {
+        // Wait for any in-flight write and its UI refresh before naming
+        // the live settings. A manual stop does not need a passing score.
+        if (randRun === run && evaluate && run.offerOnStop) {
+            await offerRandPreset(run, selectedPatch, appliedValues, {});
+        }
+        if (randRun === run) {
+            randRun = null;
+            updateRandSeekButton();
+        }
     }
+}
+
+async function offerRandPreset(run, selectedPatch, randValues, result) {
+    const category = run.category;
+    const label = category === 'visual' ? 'Visual' : 'Effect';
+    const pad = selectedPatch === '*' ? 'A' : selectedPatch;
+    const stillCurrent = () => randRun === run && (!run.cancelled || run.offerOnStop) && UIState.showingParams &&
+        UIState.currentCategory === category && UIState.currentPatch === selectedPatch;
+    if (!stillCurrent()) return;
+    try {
+        const [names, patches, values] = await Promise.all([
+            savedPresetNamesForCategory(category),
+            savedPresetNamesForCategory('patch'),
+            API.getPatchParams(pad, category).then(parseParamLines).catch(() => randValues)
+        ]);
+        const reserved = new Set([...names, ...patches].map(name => name.toLowerCase()));
+        let filename = suggestRandPresetName(category, values, result, reserved);
+        while (stillCurrent()) {
+            const choice = await showActionMenu({
+                title: `Save “${filename}”${selectedPatch === '*' ? ' from pad A' : ''}?`,
+                items: [
+                    { id: category, label: `Save ${label} Preset` },
+                    { id: 'patch', label: 'Save Full Patch' },
+                    { id: 'edit', label: 'Edit Name…' }
+                ],
+                cancelLabel: 'Don’t Save'
+            });
+            if (!stillCurrent() || !choice) return;
+            if (choice === 'edit') {
+                try {
+                    filename = await showVirtualKeyboard({
+                        title: 'Name the new preset',
+                        initialValue: filename,
+                        actionLabel: 'Use Name',
+                        normalize: normalizePresetFilename,
+                        validate: value => presetFilenameValidationError(value) ||
+                            (reserved.has(normalizePresetFilename(value).toLowerCase()) ? 'Choose a name that is not already in use.' : '')
+                    });
+                } catch (err) {
+                    if (!err?.cancelled) throw err;
+                }
+                continue;
+            }
+            if (choice !== category && choice !== 'patch') return;
+            await API.savePatch(pad, choice, filename, { createOnly: true });
+            UIState.selectedPresets.set(`${choice}:${pad}`, filename);
+            if (selectedPatch === '*') UIState.selectedPresets.delete(`${choice}:*`);
+            showToast(`Saved ${choice === 'patch' ? 'Patch' : label} preset “${filename}”`);
+            return;
+        }
+    } catch (err) {
+        showToast('Could not save Rand Seek preset: ' + err.message);
+    }
+}
+
+async function setParamsOnPatches(targets, values) {
+    // Wait for every pad, including when one request fails before the others.
+    const results = await Promise.allSettled(targets.map(patch => API.setPatchParams(patch, values)));
+    const failure = results.find(result => result.status === 'rejected');
+    if (failure) throw failure.reason;
 }
 
 function setupParamHeaderButtons() {
@@ -1391,21 +1711,18 @@ function setupParamHeaderButtons() {
     const initBtn = document.getElementById('btn-param-init');
     if (initBtn) {
         initBtn.addEventListener('click', async () => {
+            const category = UIState.currentCategory;
+            const targets = UIState.currentPatch === '*' ? patchNames : [UIState.currentPatch];
+            stopRand();
             try {
-                // Get init values for the current category
-                const initValues = await API.getParamInits(UIState.currentCategory);
-
-                // Apply all values in a single batch call per patch
-                if (UIState.currentPatch === '*') {
-                    await Promise.all(patchNames.map(p =>
-                        API.setPatchParams(p, initValues)
-                    ));
-                } else {
-                    await API.setPatchParams(UIState.currentPatch, initValues);
+                if (randWrite) await Promise.allSettled([randWrite]);
+                await trackPatchWrite(async () => {
+                    const initValues = await API.getParamInits(category);
+                    await setParamsOnPatches(targets, initValues);
+                });
+                if (UIState.currentCategory === category && UIState.showingParams) {
+                    await reloadParamsPreservingScroll();
                 }
-
-                // Refresh the params display, staying where the user was
-                await reloadParamsPreservingScroll();
             } catch (err) {
                 console.error('Failed to init params:', err);
                 showToast('Init failed: ' + err.message);
@@ -1413,11 +1730,17 @@ function setupParamHeaderButtons() {
         });
     }
 
-    // Rand button - randomize all params, re-randing until the automatic
-    // evaluation reaches the configured acceptance level (see doRand)
-    const randBtn = document.getElementById('btn-param-rand');
-    if (randBtn) {
-        randBtn.addEventListener('click', () => doRand());
+    document.getElementById('btn-param-rand-seek')?.addEventListener('click', () => doRand(true));
+    document.getElementById('btn-param-rand-one')?.addEventListener('click', () => doRand(false));
+    const algorithmSelect = document.getElementById('rand-algorithm');
+    if (algorithmSelect) {
+        syncRandAlgorithm(randAlgorithm);
+        algorithmSelect.addEventListener('change', () => changeRandAlgorithm(algorithmSelect.value));
+    }
+    const levelSlider = document.getElementById('rand-level');
+    if (levelSlider) {
+        syncRandLevel();
+        levelSlider.addEventListener('input', () => changeRandLevel(levelSlider.value));
     }
 
     // Save As button - save the current params as a new preset, the same
@@ -1520,31 +1843,122 @@ async function saveCurrentParamsAs(filename) {
     }
 }
 
-async function loadPreset(name) {
-    try {
-        if (UIState.currentCategory === 'global') {
-            await API.loadGlobal(name);
-        } else if (UIState.currentCategory === 'quad') {
-            if (UIState.currentPatch === '*') {
-                // Load quad to all patches (from the current theme's directory)
-                await API.loadQuad(UIState.currentTheme, name);
-            } else {
-                // Load only this patch's portion of the quad
-                await API.loadPatch(UIState.currentPatch, UIState.currentTheme, name);
-            }
-        } else if (UIState.currentPatch === '*') {
-            // Load to all patches
-            for (const p of patchNames) {
-                await API.loadPatch(p, UIState.currentCategory, name);
-            }
-        } else {
-            await API.loadPatch(UIState.currentPatch, UIState.currentCategory, name);
+let patchPresetInteraction = false;
+
+async function confirmPatchPresetChange(name, targets, stillOnPage) {
+    // A slider, Init, or category preset load may still be reaching the engine.
+    await Promise.allSettled([...pendingPatchWrites]);
+    const edits = await Promise.all(targets.map(async patch => ({
+        patch, ...await API.getPatchPresetEdits(patch)
+    })));
+    if (!stillOnPage()) return 'keep';
+    const changed = edits.filter(edit => edit.dirty);
+    if (!changed.length) return 'clean';
+
+    const byName = new Map();
+    for (const edit of changed) {
+        if (!byName.has(edit.name)) byName.set(edit.name, []);
+        byName.get(edit.name).push(edit);
+    }
+    const names = [...byName.keys()];
+    const items = [
+        { id: 'save', label: names.length === 1 ? `Save Changes to ${names[0]}` : 'Save Changes to Original Presets' },
+        { id: 'save-new', label: changed.length === 1 ? 'Save As New Preset…' : 'Save As New Presets…' },
+        { id: 'discard', label: `Discard Changes and Load ${name}`, danger: true }
+    ];
+    const action = await showActionMenu({ title: `Unsaved changes to ${names.join(', ')}`, items });
+    if (!stillOnPage() || !action) return 'keep';
+    if (action === 'discard') return 'load';
+
+    if (action === 'save-new') {
+        const saves = await nameNewPatchPresets(changed, stillOnPage);
+        if (!saves) return 'keep';
+        for (const { patch, filename } of saves) {
+            await API.savePatch(patch, 'patch', filename, { createOnly: true });
+            UIState.selectedPresets.set(`patch:${patch}`, filename);
         }
-        UIState.selectedPresets.set(UIState.presetKey(), name);
+        if (targets.length > 1) UIState.selectedPresets.delete('patch:*');
+        if (stillOnPage()) await loadPresets();
+        showToast(`Saved ${saves.map(save => save.filename).join(', ')}`);
+    } else {
+        const saves = [];
+        for (const [originalName, sources] of byName) {
+            let patch = sources[0].patch;
+            if (sources.length > 1) {
+                patch = await showActionMenu({
+                    title: `Choose which pad to save as ${originalName}`,
+                    items: sources.map(source => ({ id: source.patch, label: `Save Pad ${source.patch}` }))
+                });
+                if (!patch || !stillOnPage()) return 'keep';
+            }
+            saves.push({ patch, originalName });
+        }
+        for (const save of saves) await API.savePatch(save.patch, 'patch', save.originalName);
+        showToast(`Saved ${names.join(', ')}`);
+    }
+    // Clicking the currently loaded preset to save keeps the live patch intact.
+    return edits.every(edit => edit.name === name) ? 'keep' : 'load';
+}
+
+async function nameNewPatchPresets(changed, stillOnPage) {
+    const existing = await savedPresetNamesForCategory('patch');
+    const reserved = new Set(existing.map(filename => filename.toLowerCase()));
+    const saves = [];
+    for (const { patch, name } of changed) {
+        if (!stillOnPage()) return null;
+        const multiple = changed.length > 1;
+        const filename = await showVirtualKeyboard({
+            title: multiple ? `Save Pad ${patch} as New Patch Preset` : 'Save as New Patch Preset',
+            initialValue: `${name.slice(0, 112)} Copy${multiple ? ` ${patch}` : ''}`,
+            actionLabel: 'Save',
+            validate: value => presetFilenameValidationError(value) ||
+                (reserved.has(normalizePresetFilename(value).toLowerCase()) ? 'Choose a name that is not already in use.' : ''),
+            normalize: normalizePresetFilename
+        });
+        if (!filename || !stillOnPage()) return null;
+        reserved.add(filename.toLowerCase());
+        saves.push({ patch, filename });
+    }
+    return saves;
+}
+
+async function loadPreset(name) {
+    const { currentCategory: category, currentPatch: selectedPatch } = UIState;
+    const savedCategory = UIState.savedCategory(category);
+    const selectionKey = UIState.presetKey();
+    const targets = selectedPatch === '*' ? patchNames : [selectedPatch];
+    const isPatchPreset = category === 'patch';
+    if (isPatchPreset && patchPresetInteraction) return false;
+    if (isPatchPreset) patchPresetInteraction = true;
+    const stillOnPage = () => UIState.currentCategory === category &&
+        UIState.currentPatch === selectedPatch && !UIState.showingParams;
+    try {
+        let decision = 'clean';
+        if (isPatchPreset) {
+            decision = await confirmPatchPresetChange(name, targets, stillOnPage);
+            if (decision === 'keep' || !stillOnPage()) return false;
+        }
+        if (category === 'global') {
+            await API.loadGlobal(name);
+        } else {
+            await trackPatchWrite(async () => {
+                if (category === 'quad' && selectedPatch === '*') {
+                    await API.loadQuad(savedCategory, name);
+                } else {
+                    for (const patch of targets) await API.loadPatch(patch, savedCategory, name);
+                }
+            });
+        }
+        UIState.selectedPresets.set(selectionKey, name);
         updatePresetButtons();
+        return decision === 'clean';
     } catch (e) {
-        console.error('Load failed:', e);
-        showToast('Load failed: ' + e.message);
+        if (e && e.cancelled) return false;
+        console.error('Preset action failed:', e);
+        showToast('Preset action failed: ' + e.message);
+        return false;
+    } finally {
+        if (isPatchPreset) patchPresetInteraction = false;
     }
 }
 
@@ -1709,6 +2123,7 @@ function setupCategoryTabs() {
     document.querySelectorAll('#category-tabs .tab').forEach(tab => {
         tab.addEventListener('click', async () => {
             const clickedCategory = tab.dataset.category;
+            stopRand();
 
             if (clickedCategory !== UIState.currentCategory) {
                 // Different category - switch to it, show presets
@@ -1734,6 +2149,7 @@ function setupPatchSelector() {
     document.querySelectorAll('#patch-selector .patch-btn').forEach(btn => {
         btn.addEventListener('click', async () => {
             const patch = btn.dataset.patch;
+            stopRand();
 
             try {
                 await patchSelection.select(patch);

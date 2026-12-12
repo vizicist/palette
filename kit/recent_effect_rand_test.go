@@ -88,7 +88,7 @@ func TestRecentEffectsParticipateInRandomPatches(t *testing.T) {
 		}
 		// Restrict the candidates to this plugin to prove its selection is
 		// possible without depending on a lucky draw from the full pool.
-		setRandomEffectCount(candidates, 1)
+		setRandomEffectCount(candidates, 1, nil)
 		enabled := 0
 		for name, value := range candidates {
 			if value == "true" {

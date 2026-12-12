@@ -4,14 +4,14 @@ package kit
 // filter random patches by their response to cursor gestures.
 //
 // After Rand is applied, StartInterestEvaluation draws known strokes while
-// sampling the Resolume output. New activity must follow the strokes' positions
-// to score well. General image richness is a small bonus, so controllable
-// painting is preferred over unrelated, busy animation.
+// sampling the Resolume output. The selected algorithm determines which
+// gestures to probe and how to weight the results.
 
 import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -20,11 +20,11 @@ import (
 const (
 	// Size of the downscaled capture the metrics run on.
 	interestCaptureSize = 128
-	// Measure background animation, then allow the new cursor position to
-	// render before capturing its response. Twelve probes take a few seconds.
+	// Keep the 1:3 background/response ratio at both sampling speeds so
+	// the idle motion correction is the same for luma and RGB captures.
 	interestQuietDelay    = 100 * time.Millisecond
 	interestResponseDelay = 300 * time.Millisecond
-	// Default minimum painting score for accepting a random patch.
+	// Default minimum score for accepting a random patch.
 	interestLevelDefault = 0.80
 )
 
@@ -141,22 +141,27 @@ func computeInterestMetrics(luma []float64, w int, h int, prev []float64) Intere
 // The most recent evaluation result, readable via the global.interest_score
 // API.
 type interestResult struct {
-	Category   string          `json:"category"`
-	Patch      string          `json:"patch"`
-	Time       string          `json:"time"`
-	Samples    int             `json:"samples"`
-	Score      float64         `json:"score"`
-	Last       InterestMetrics `json:"last"`
-	Appearance float64         `json:"appearance"`
-	Painting   PaintingMetrics `json:"painting"`
-	Level      float64         `json:"level"`
-	Accepted   bool            `json:"accepted"`
-	Error      string          `json:"error,omitempty"`
+	EarlyRejection string          `json:"earlyRejection,omitempty"`
+	Algorithm      string          `json:"algorithm"`
+	Visual         visualMetrics   `json:"visual"`
+	Evaluation     int64           `json:"evaluation"`
+	Category       string          `json:"category"`
+	Patch          string          `json:"patch"`
+	Time           string          `json:"time"`
+	Samples        int             `json:"samples"`
+	Score          float64         `json:"score"`
+	Last           InterestMetrics `json:"last"`
+	Appearance     float64         `json:"appearance"`
+	Painting       PaintingMetrics `json:"painting"`
+	Level          float64         `json:"level"`
+	Accepted       bool            `json:"accepted"`
+	Error          string          `json:"error,omitempty"`
 }
 
 var (
 	interestMutex      sync.Mutex
 	lastInterestResult *interestResult
+	discoveryResults   discoveryHistory
 	// Bumped on every new evaluation; an in-flight one abandons itself
 	// when it notices it has been superseded.
 	interestGeneration atomic.Int64
@@ -178,8 +183,14 @@ func LastInterestScoreJSON() (string, error) {
 
 func setInterestResult(r *interestResult) {
 	interestMutex.Lock()
+	defer interestMutex.Unlock()
+	if interestGeneration.Load() != r.Evaluation {
+		return
+	}
+	if r.Algorithm == "discovery" && r.Error == "" && r.EarlyRejection == "" {
+		discoveryResults.record(r)
+	}
 	lastInterestResult = r
-	interestMutex.Unlock()
 }
 
 // StartInterestEvaluation kicks off an asynchronous evaluation of the
@@ -187,11 +198,11 @@ func setInterestResult(r *interestResult) {
 // their spatial response on the output monitor, and report acceptance.
 // patch may be "*" to spread the gestures over all four patches (they share
 // params after a Rand in all-patches mode).
-func StartInterestEvaluation(patch string, category string) error {
+func StartInterestEvaluation(patch string, category string) (int64, error) {
 
 	enabled, err := GetParamBool("global.interesteval")
 	if err == nil && !enabled {
-		return nil
+		return 0, nil
 	}
 
 	// Validate the requested patch and category before starting the probes.
@@ -201,7 +212,7 @@ func StartInterestEvaluation(patch string, category string) error {
 	}
 	p, ok := Patchs[paramPatch]
 	if !ok {
-		return fmt.Errorf("StartInterestEvaluation: no such patch %s", paramPatch)
+		return 0, fmt.Errorf("StartInterestEvaluation: no such patch %s", paramPatch)
 	}
 	hasCategory := false
 	prefix := category + "."
@@ -212,155 +223,364 @@ func StartInterestEvaluation(patch string, category string) error {
 		}
 	}
 	if !hasCategory {
-		return fmt.Errorf("StartInterestEvaluation: no params for category %s", category)
+		return 0, fmt.Errorf("StartInterestEvaluation: no params for category %s", category)
 	}
 
+	algorithm := GetParamWithDefault("global.interestalgorithm", "painting")
+	if !slices.Contains(interestAlgorithms[:], algorithm) {
+		return 0, fmt.Errorf("unknown interest algorithm %q", algorithm)
+	}
 	gen := interestGeneration.Add(1)
-	go runInterestEvaluation(gen, patch, category)
-	return nil
+	go runInterestEvaluation(gen, patch, category, algorithm)
+	return gen, nil
 }
 
-func runInterestEvaluation(gen int64, patch string, category string) {
+// Cancel only the caller's evaluation, leaving newer evaluations alone.
+func CancelInterestEvaluation(gen int64) {
+	interestGeneration.CompareAndSwap(gen, gen+1)
+}
 
-	superseded := func() bool { return interestGeneration.Load() != gen }
-
-	monitor := -1
-	if v, err := GetParamInt("global.interestmonitor"); err == nil {
-		monitor = v
+func runInterestEvaluation(gen int64, patch, category, algorithm string) {
+	cancelled := func() bool { return interestGeneration.Load() != gen }
+	monitor, err := GetParamInt("global.interestmonitor")
+	if err != nil {
+		monitor = -1
 	}
-
-	var last InterestMetrics
-	var painting PaintingMetrics
-	total, appearance := 0.0, 0.0
-	samples := 0
-	transform := currentInterestCursorTransform()
-	for index, stroke := range interestPaintingStrokes() {
-		if superseded() {
-			return
-		}
-		gesturePatch := patch
-		if patch == "*" {
-			gesturePatch = string("ABCD"[index])
-		}
-		err := samplePaintingStroke(gesturePatch, stroke, monitor, transform, superseded,
-			func(frame InterestMetrics, response PaintingMetrics) {
-				last = frame
-				appearance += frame.Score
-				painting.Response += response.Response
-				painting.Localization += response.Localization
-				painting.Score += response.Score
-				total += paintingInterestScore(frame.Score, response)
-				samples++
-			})
-		if superseded() {
-			return
-		}
-		if err != nil {
-			LogWarn("interest evaluation: capture failed", "err", err)
-			setInterestResult(&interestResult{
-				Category: category, Patch: patch,
-				Time: time.Now().Format(time.RFC3339), Error: err.Error(),
-			})
-			return
-		}
+	request := interestResult{Evaluation: gen, Patch: patch, Category: category, Algorithm: algorithm}
+	result := request
+	cm := theCursorManager
+	probe := interestProbe{
+		quickReject: GlobalParams.GetBoolValue("global.interestquickreject"),
+		transform:   currentInterestCursorTransform(),
+		novelty:     savedPatchNovelty,
+		level: func() float64 {
+			level, err := GetParamFloat("global.interestlevel")
+			if err != nil {
+				return interestLevelDefault
+			}
+			return level
+		},
+		capture: interestMonitorCapture(monitor),
+		sleep:   time.Sleep, cancelled: cancelled,
+		nextID: cm.UniqueGID,
+		send: func(id int, tag, event string, pos CursorPos) {
+			cm.ExecuteCursorEvent(NewCursorEvent(id, tag, event, pos))
+		},
+		clear: func(name string) {
+			if p := Patchs[name]; p != nil {
+				p.clearGraphics()
+			}
+		},
 	}
-
-	if superseded() || samples == 0 {
+	if e := probe.evaluate(&result); e != nil {
+		// Never publish the unfinished sums as a normalized score.
+		result = request
+		result.Error = e.Error()
+	}
+	if cancelled() {
 		return
 	}
-	score := total / float64(samples)
-	appearance /= float64(samples)
-	painting.Response /= float64(samples)
-	painting.Localization /= float64(samples)
-	painting.Score /= float64(samples)
-	level := interestLevelDefault
-	if v, err := GetParamFloat("global.interestlevel"); err == nil {
-		level = v
+	result.Time = time.Now().Format(time.RFC3339)
+	if result.Error != "" {
+		LogWarn("interest evaluation failed", "err", result.Error)
+	} else {
+		LogInfo("interest evaluation", "patch", patch, "category", category, "algorithm", algorithm,
+			"score", result.Score, "painting", result.Painting.Score, "appearance", result.Appearance,
+			"samples", result.Samples, "level", result.Level, "accepted", result.Accepted,
+			"earlyRejection", result.EarlyRejection)
 	}
-	accepted := acceptsPaintingScore(score, level)
-
-	LogInfo("interest evaluation", "patch", patch, "category", category,
-		"score", score, "painting", painting.Score, "appearance", appearance,
-		"samples", samples, "level", level, "accepted", accepted)
-
-	setInterestResult(&interestResult{
-		Category: category, Patch: patch,
-		Time:    time.Now().Format(time.RFC3339),
-		Samples: samples, Score: score, Last: last,
-		Appearance: appearance, Painting: painting,
-		Level: level, Accepted: accepted,
-	})
+	setInterestResult(&result)
 }
 
-// Capture a quiet interval and a response interval at each cursor position. A
-// stroke always releases its cursor, including on capture failure or when a
-// newer evaluation supersedes it, so a canceled Rand cannot leave notes held.
-func samplePaintingStroke(patch string, stroke [3]CursorPos, monitor int, transform interestCursorTransform,
-	superseded func() bool, sample func(InterestMetrics, PaintingMetrics)) error {
+func interestMonitorCapture(monitor int) func() (*interestFrame, error) {
+	return func() (*interestFrame, error) {
+		start := time.Now()
+		f, err := captureInterestFrame(monitor, interestCaptureSize, interestCaptureSize)
+		if err == nil {
+			f.captureTime = time.Since(start)
+		}
+		return f, err
+	}
+}
 
-	cm := theCursorManager
-	// Start each probe stroke on fresh graphics. Otherwise repeated tests of
-	// persistent paint find an already-covered canvas and mistake overpainting
-	// the same pixels for a patch that does not respond to the cursor.
-	if p := Patchs[patch]; p != nil {
-		p.clearGraphics()
+// Keep event delivery, display and timing separate from the scoring logic.
+// A cancelled test must release every cursor even after a failed capture.
+type interestProbe struct {
+	quickReject bool
+	transform   interestCursorTransform
+	novelty     func(string, func() bool) (float64, error)
+	level       func() float64
+	capture     func() (*interestFrame, error)
+	sleep       func(time.Duration)
+	cancelled   func() bool
+	nextID      func() int
+	send        func(int, string, string, CursorPos)
+	clear       func(string)
+}
+
+func (p interestProbe) evaluate(r *interestResult) error {
+	strokes := interestPaintingStrokes()
+	type comparison struct {
+		novelty float64
+		err     error
 	}
-	time.Sleep(150 * time.Millisecond)
-	gid := cm.UniqueGID()
+	var scan chan comparison
+	var stopScan atomic.Bool
+	defer stopScan.Store(true)
+	for i, stroke := range strokes {
+		if p.cancelled() {
+			return nil
+		}
+		patch := r.Patch
+		if patch == "*" {
+			patch = string("ABCD"[i])
+		}
+		// The paired stroke travels in the opposite direction on the other
+		// side of the canvas. Move one finger at a time to isolate responses.
+		if err := p.stroke(r, patch, [2][3]CursorPos{stroke, strokes[i^1]}, p.quickReject && i == 0); err != nil {
+			return err
+		}
+		if r.EarlyRejection != "" || p.cancelled() {
+			break
+		}
+		// Hide the library scan behind the remaining three strokes. A
+		// buffered result lets the worker exit on cancellation or error.
+		if i == 0 && r.Algorithm == "discovery" {
+			scan = make(chan comparison, 1)
+			go func(pads string) {
+				d, err := p.novelty(pads, func() bool { return stopScan.Load() || p.cancelled() })
+				scan <- comparison{d, err}
+			}(r.Patch)
+		}
+	}
+	if p.cancelled() || r.Samples == 0 {
+		return nil
+	}
+	if scan != nil {
+		c := <-scan
+		if c.err != nil {
+			return c.err
+		}
+		if p.cancelled() {
+			return nil
+		}
+		r.Visual.Novelty = &c.novelty
+	}
+	n := float64(r.Samples)
+	r.Appearance /= n
+	r.Painting.Response /= n
+	r.Painting.Localization /= n
+	r.Painting.Score /= n
+	m := &r.Visual
+	m.Response /= n
+	m.Richness /= n
+	m.Harmony /= n
+	m.Composition /= n
+	m.Structure /= n
+	m.Symmetry /= n
+	if r.EarlyRejection != "" {
+		// The first stroke is diagnostic only. Never publish its partial
+		// score as a completed evaluation or train Discovery with it.
+		r.Score = 0
+		return nil
+	}
+	m.Persistence /= float64(len(strokes))
+	m.Evolution /= float64(len(strokes))
+	m.Multitouch /= float64(len(strokes))
+	// A slider change during a stroke should affect this candidate without
+	// repeating the gestures. Discovery also uses this level for its weights.
+	r.Level = p.level()
+	var weights discoveryFeatures
+	if r.Algorithm == "discovery" {
+		interestMutex.Lock()
+		weights = discoveryResults.weights(r.Level)
+		interestMutex.Unlock()
+	}
+	r.Score = m.score(r.Algorithm, r.Score/n, weights)
+	r.Accepted = acceptsPaintingScore(r.Score, r.Level)
+	return nil
+}
+
+// The first of four equally sized strokes doubles as the quick test.
+// Apart from a completely unresponsive stroke, reject only when perfect
+// remaining samples still couldn't meet the current threshold. In particular,
+// allow dark marks, sparse brushes and movement away from the cursor.
+func (r *interestResult) screenFirstStroke() string {
+	n := float64(r.Samples)
+	best := func(sum float64) float64 { return (sum/n + 3) / 4 }
+	m := r.Visual
+	response := m.Response
+	upper := best(response) // Discovery's quality and novelty factors are at most 1.
+	switch r.Algorithm {
+	case "painting":
+		response = r.Painting.Response
+		upper = best(r.Score)
+	case "multitouch":
+		upper = (m.Multitouch + 3) / 4
+	case "color", "geometry", "motion":
+		optimistic := visualMetrics{
+			Response: upper, Structure: best(m.Structure), Composition: best(m.Composition),
+			Richness: best(m.Richness), Harmony: best(m.Harmony), Symmetry: best(m.Symmetry),
+			// The first post-release sample hasn't happened yet.
+			Persistence: 1, Evolution: 1,
+		}
+		upper = optimistic.score(r.Algorithm, 0, discoveryFeatures{})
+	}
+	if response == 0 {
+		return "no response"
+	}
+	if upper+1e-9 < unitScore(r.Level) {
+		return "below threshold"
+	}
+	return ""
+}
+
+func (p interestProbe) stroke(r *interestResult, patch string, paths [2][3]CursorPos, screen bool) error {
+	speed := time.Duration(1)
+	if r.Algorithm == "motion" || r.Algorithm == "multitouch" || r.Algorithm == "discovery" {
+		speed = 2
+	}
+	p.clear(patch)
+	p.sleep(150 * time.Millisecond / speed)
 	tag := patch + ",interest"
-	var current CursorPos
-	active := false
-	defer func() {
-		if active {
-			cm.ExecuteCursorEvent(NewCursorEvent(gid, tag, "up", current))
-		}
-	}()
-	capture := func() ([]float64, error) {
-		return CaptureMonitorLuma(monitor, interestCaptureSize, interestCaptureSize)
+	fingers := 1
+	if r.Algorithm == "multitouch" || r.Algorithm == "discovery" {
+		fingers = 2
 	}
-	previous := transform.screenPosition(stroke[0])
-	for index, pos := range stroke {
-		if superseded() {
+	var ids [2]int
+	var current [2]CursorPos
+	var active [2]bool
+	release := func() {
+		for i, down := range active {
+			if down {
+				p.send(ids[i], tag, "up", current[i])
+				active[i] = false
+			}
+		}
+	}
+	defer release()
+	var base, end *interestFrame
+	var touches [2]float64
+	for step := 0; step < 3; step++ {
+		for finger := 0; finger < fingers; finger++ {
+			if p.cancelled() {
+				return nil
+			}
+			// Between moves the last response is also the first idle frame.
+			// Reuse it at double speed to save a monitor capture per move.
+			quiet := end
+			if quiet == nil || speed == 1 {
+				var err error
+				quiet, err = p.capture()
+				if err != nil {
+					return err
+				}
+			}
+			// At double speed, aim for 50 ms between the starts of the
+			// idle captures. Leave the full render delay after each event.
+			quietDelay := interestQuietDelay / speed
+			if speed == 2 {
+				quietDelay -= quiet.captureTime
+			}
+			if quietDelay > 0 {
+				p.sleep(quietDelay)
+			}
+			before, err := p.capture()
+			if err != nil {
+				return err
+			}
+			if p.cancelled() {
+				return nil
+			}
+			if base == nil {
+				base = before
+			}
+			pos := paths[finger][step]
+			event := "drag"
+			if !active[finger] {
+				event = "down"
+				ids[finger] = p.nextID()
+				current[finger] = pos
+			}
+			start := p.transform.screenPosition(current[finger])
+			current[finger], active[finger] = pos, true
+			p.send(ids[finger], tag, event, pos)
+			p.sleep(interestResponseDelay / speed)
+			if p.cancelled() {
+				return nil
+			}
+			end, err = p.capture()
+			if err != nil {
+				return err
+			}
+			touch := r.sample(quiet, before, end, start, p.transform.screenPosition(pos))
+			// Score only moves made while the other touch is already down.
+			if step > 0 {
+				touches[finger] += touch / 2
+			}
+		}
+	}
+	release()
+	r.Visual.Multitouch += math.Min(touches[0], touches[1])
+	if screen && !p.cancelled() {
+		r.Level = p.level()
+		r.EarlyRejection = r.screenFirstStroke()
+		if r.EarlyRejection != "" {
 			return nil
 		}
-		quiet, err := capture()
+	}
+	if r.Algorithm == "motion" || r.Algorithm == "discovery" {
+		// Sample at 225 and 750 ms after release.
+		p.sleep(225 * time.Millisecond)
+		if p.cancelled() {
+			return nil
+		}
+		early, err := p.capture()
 		if err != nil {
 			return err
 		}
-		time.Sleep(interestQuietDelay)
-		before, err := capture()
+		if delay := 525*time.Millisecond - early.captureTime; delay > 0 {
+			p.sleep(delay)
+		}
+		if p.cancelled() {
+			return nil
+		}
+		late, err := p.capture()
 		if err != nil {
 			return err
 		}
-		if superseded() {
-			return nil
-		}
-		event := "drag"
-		if index == 0 {
-			event = "down"
-		}
-		current, active = pos, true
-		cm.ExecuteCursorEvent(NewCursorEvent(gid, tag, event, pos))
-		time.Sleep(interestResponseDelay)
-		if superseded() {
-			return nil
-		}
-		after, err := capture()
-		if err != nil {
-			return err
-		}
-		idle := make([]float64, len(before))
-		for i := range idle {
-			idle[i] = math.Abs(before[i]-quiet[i]) * float64(interestResponseDelay) / float64(interestQuietDelay)
-		}
-		expected := transform.screenPosition(pos)
-		frame := computeInterestMetrics(after, interestCaptureSize, interestCaptureSize, before)
-		response := computePaintingMetrics(before, after, idle, interestCaptureSize, interestCaptureSize, previous, expected)
-		LogOfType("cursor", "painting spatial response", "expectedX", expected.X, "expectedY", expected.Y,
-			"observedX", response.centerX, "observedY", response.centerY,
-			"response", response.Response, "localization", response.Localization)
-		sample(frame, response)
-		previous = expected
+		persistence, evolution := measureTrail(base, end, early, late)
+		r.Visual.Persistence += persistence
+		r.Visual.Evolution += evolution
 	}
 	return nil
+}
+
+func (r *interestResult) sample(quiet, before, after *interestFrame, start, expected CursorPos) float64 {
+	idle := make([]float64, len(before.luma))
+	for i, v := range before.luma {
+		idle[i] = math.Abs(v-quiet.luma[i]) * float64(interestResponseDelay) / float64(interestQuietDelay)
+	}
+	frame := computeInterestMetrics(after.luma, after.w, after.h, before.luma)
+	response := computePaintingMetrics(before.luma, after.luma, idle, after.w, after.h, start, expected)
+	LogOfType("cursor", "painting spatial response", "expectedX", expected.X, "expectedY", expected.Y,
+		"observedX", response.centerX, "observedY", response.centerY, "response", response.Response, "localization", response.Localization)
+	r.Last = frame
+	r.Appearance += frame.Score
+	r.Painting.Response += response.Response
+	r.Painting.Localization += response.Localization
+	r.Painting.Score += response.Score
+	r.Score += paintingInterestScore(frame.Score, response)
+	r.Samples++
+	if r.Algorithm == "painting" {
+		return 0
+	}
+	m := measureVisual(quiet, before, after)
+	r.Visual.Response += m.Response
+	r.Visual.Richness += m.Richness
+	r.Visual.Harmony += m.Harmony
+	r.Visual.Composition += m.Composition
+	r.Visual.Symmetry += m.Symmetry
+	r.Visual.Structure += m.Structure
+	return touchScore(m.Response, response)
 }

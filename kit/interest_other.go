@@ -4,10 +4,10 @@ package kit
 
 import "fmt"
 
-// CaptureMonitorLuma is only implemented on Windows, where Resolume runs.
+// Monitor capture is only implemented on Windows, where Resolume runs.
 // Elsewhere the interestingness evaluation reports the error and records
 // no acceptance score.
-func CaptureMonitorLuma(monitor int, w int, h int) ([]float64, error) {
+func captureInterestFrame(monitor int, w int, h int) (*interestFrame, error) {
 	return nil, fmt.Errorf("interest capture not implemented on this platform")
 }
 

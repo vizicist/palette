@@ -4,7 +4,7 @@
 
 let keyboardResolve = null;
 let keyboardReject = null;
-let keyboardCaps = true;
+let keyboardCaps = 'lower';
 let keyboardValidate = () => '';
 let keyboardNormalize = value => value;
 
@@ -57,12 +57,18 @@ export function setupVirtualKeyboard() {
             } else if (key === 'Clear') {
                 input.value = '';
             } else if (key === 'Caps') {
-                keyboardCaps = !keyboardCaps;
+                if (keyboardCaps === 'lower') keyboardCaps = 'next';
+                else if (keyboardCaps === 'next') keyboardCaps = 'locked';
+                else keyboardCaps = 'lower';
                 updateKeyboardCaps();
             } else if (key === 'Space') {
                 input.value += ' ';
             } else if (/^[A-Z]$/.test(key)) {
-                input.value += keyboardCaps ? key : key.toLowerCase();
+                input.value += keyboardCaps === 'lower' ? key.toLowerCase() : key;
+                if (keyboardCaps === 'next') {
+                    keyboardCaps = 'lower';
+                    updateKeyboardCaps();
+                }
             } else {
                 input.value += key;
             }
@@ -110,6 +116,7 @@ export function showVirtualKeyboard({ title, initialValue, actionLabel, choices,
     keyboardValidate = validate || (() => '');
     keyboardNormalize = normalize || (value => value);
     input.value = initialValue || '';
+    keyboardCaps = 'lower';
     showKeyboardError('');
     modal.classList.remove('hidden');
     updateKeyboardCaps();
@@ -176,14 +183,16 @@ function showKeyboardError(message) {
 function updateKeyboardCaps() {
     const modal = document.getElementById('save-keyboard-modal');
     if (!modal) return;
+    const uppercase = keyboardCaps !== 'lower';
     modal.querySelectorAll('.keyboard-key').forEach(button => {
         const key = button.dataset.key;
         if (/^[A-Z]$/.test(key)) {
-            button.textContent = keyboardCaps ? key : key.toLowerCase();
+            button.textContent = uppercase ? key : key.toLowerCase();
         }
         if (key === 'Caps') {
-            button.classList.toggle('active', keyboardCaps);
-            button.textContent = keyboardCaps ? 'CAPS' : 'caps';
+            button.classList.toggle('active', uppercase);
+            button.setAttribute('aria-pressed', String(uppercase));
+            button.textContent = keyboardCaps === 'locked' ? 'CAPS' : 'caps';
         }
     });
 }

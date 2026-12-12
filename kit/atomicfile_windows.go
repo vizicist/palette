@@ -8,6 +8,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func publishNewFile(oldpath, newpath string) error {
+	return windows.MoveFile(windows.StringToUTF16Ptr(oldpath), windows.StringToUTF16Ptr(newpath))
+}
+
 // os.Rename uses MoveFileEx with MOVEFILE_REPLACE_EXISTING on Windows.
 // Readers and other file replacements can briefly prevent deletion/replacement
 // of the target, so allow those handles to close without removing the old file.

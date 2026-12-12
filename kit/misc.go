@@ -321,7 +321,10 @@ func FileExists(path string) bool {
 // The temporary file is created alongside the target, since a rename is only
 // atomic within one filesystem, and is cleaned up if anything fails.
 func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
+	return writeFileAtomic(path, data, perm, replaceFile)
+}
 
+func writeFileAtomic(path string, data []byte, perm os.FileMode, publish func(string, string) error) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".tmp")
 	if err != nil {
@@ -352,11 +355,7 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 		LogIfError(os.Remove(tmpName))
 		return fmt.Errorf("WriteFileAtomic: %w", err)
 	}
-	// Go's Windows rename already replaces an existing file. Deleting the
-	// target first creates a missing-file/delete-pending race between saves.
-	// Keep the old file until replacement succeeds, retrying brief Windows
-	// sharing locks held by readers or another save.
-	if err := replaceFile(tmpName, path); err != nil {
+	if err := publish(tmpName, path); err != nil {
 		LogIfError(os.Remove(tmpName))
 		return fmt.Errorf("WriteFileAtomic: %w", err)
 	}

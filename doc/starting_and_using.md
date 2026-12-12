@@ -64,7 +64,14 @@ then edit.  When editing, you'll also see buttons that allow you to save it, eit
 name or as a newly named preset.  Any presets that you edit (newly named or not) will be saved
 in a local directory that will (should) not be overwritten by newer versions of Palette.
 
-- When editing parameters, the <b>Rnd</b> button will randomize many of the parameters.
+- In the web UI, **Rand One** randomizes the current parameters once. On Visual
+and Effect, **Rand Seek** evaluates the result and retries if the score
+is too low. Use the dropdown beside **Rand One** to choose painting, color,
+geometry, motion, multitouch or discovery. The **Level** slider sets the
+minimum score. Both controls update Global settings. See [how the six modes
+work](randompatches.md). Press **Rand Seek** again to keep the current settings.
+Use the **R** button next to a value to include it in Rand or keep it fixed.
+These choices apply to all pads and are saved locally.
 When using this on Visual parameters, it can be useful to set the Effect preset to <b>None</b>,
 so you can clearly see what's being created.  Likewise, when randomizing the Effect parameters,
 make sure the Visual settings are showing something clearly visible.  It will sometimes be the
