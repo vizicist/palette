@@ -59,7 +59,7 @@ separate category pages for Pad, Sound, Visual, and Effect presets.
 A Pad preset combines the Sound, Visual and Effect settings.
 
 - Clicking the buttons at the top of the page for Pad, Sound, Visual, and Effect will toggle
-between 1) seeing the page of named presets and 2) seeing the list of parameters which you can 
+between 1) seeing the page of named presets and 2) seeing the list of parameters which you can
 then edit.  When editing, you'll also see buttons that allow you to save it, either with the same
 name or as a newly named preset.  Any presets that you edit (newly named or not) will be saved
 in a local directory that will (should) not be overwritten by newer versions of Palette.
